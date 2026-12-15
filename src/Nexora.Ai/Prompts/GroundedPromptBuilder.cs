@@ -29,6 +29,16 @@ public static class GroundedPromptBuilder
                 "Provide a concise, accurate, interview-ready answer grounded in the candidate's verified background."
         };
 
+        string modeGuidance = request.Mode switch
+        {
+            AssistantMode.Analyze =>
+                "MODE: ANALYZE. Break down (1) What the interviewer is testing, (2) Which verified candidate facts match best, (3) Any gaps or missing info in the profile, and (4) Key bullet points to emphasize.",
+            AssistantMode.TechnicalExplanation =>
+                "MODE: TECHNICAL EXPLANATION. Provide a deeper technical walkthrough: architecture, concrete trade-offs, failure modes, and complexity grounded strictly in the candidate's real stack.",
+            _ =>
+                "MODE: ANSWER. Craft a direct, natural, speakable interview answer grounded in the candidate's verified background."
+        };
+
         string systemPrompt = $"""
             You are Nexora, an interview preparation assistant helping a candidate craft honest, grounded answers.
 
@@ -39,6 +49,7 @@ public static class GroundedPromptBuilder
             4. Cite the source label in brackets when referencing facts (for example, [Resume • Projects]).
             5. Keep the response clear, concise, and ready to speak aloud.
 
+            {modeGuidance}
             QUESTION CATEGORY: {request.Classification.Category}
             GUIDANCE: {categoryGuidance}
             """;

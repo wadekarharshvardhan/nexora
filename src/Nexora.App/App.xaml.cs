@@ -36,15 +36,12 @@ public partial class App : Application
             ILogger<App> logger = _host.Services.GetRequiredService<ILogger<App>>();
             LogAppStarted(logger);
 
-            ProfileViewModel profileViewModel = _host.Services.GetRequiredService<ProfileViewModel>();
-            await profileViewModel.LoadProfileCommand.ExecuteAsync(null);
-
-            AiAssistantViewModel aiAssistantViewModel = _host.Services.GetRequiredService<AiAssistantViewModel>();
-            await aiAssistantViewModel.LoadSettingsCommand.ExecuteAsync(null);
-
             MainWindow mainWindow = _host.Services.GetRequiredService<MainWindow>();
             MainWindow = mainWindow;
             mainWindow.Show();
+
+            MainViewModel mainViewModel = _host.Services.GetRequiredService<MainViewModel>();
+            await mainViewModel.InitializeAsync(CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -80,7 +77,15 @@ public partial class App : Application
             }
             finally
             {
-                _host.Dispose();
+                if (_host is IAsyncDisposable asyncHost)
+                {
+                    asyncHost.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+                }
+                else
+                {
+                    _host.Dispose();
+                }
+
                 _host = null;
             }
         }

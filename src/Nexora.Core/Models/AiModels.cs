@@ -28,13 +28,35 @@ public sealed record AiProviderSettings(
     bool AllowCloudInference = false);
 
 /// <summary>
+/// Controls how the central Assistant panel frames responses.
+/// </summary>
+public enum AssistantMode
+{
+    /// <summary>
+    /// Generates a direct, speakable interview answer grounded in candidate evidence.
+    /// </summary>
+    Answer = 0,
+
+    /// <summary>
+    /// Analyzes what the question tests, matching strengths, gaps, and talking points.
+    /// </summary>
+    Analyze = 1,
+
+    /// <summary>
+    /// Provides a deeper technical breakdown (architecture, trade-offs, and implementation details).
+    /// </summary>
+    TechnicalExplanation = 2
+}
+
+/// <summary>
 /// Request payload for generating a strictly grounded interview answer.
 /// </summary>
 public sealed record LanguageModelRequest(
     string Question,
     QuestionClassification Classification,
     IReadOnlyList<RetrievedContextChunk> GroundedChunks,
-    CandidateProfile? Profile = null);
+    CandidateProfile? Profile = null,
+    AssistantMode Mode = AssistantMode.Answer);
 
 /// <summary>
 /// Completed language model answer with grounding metadata.

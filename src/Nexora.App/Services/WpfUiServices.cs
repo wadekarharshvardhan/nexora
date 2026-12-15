@@ -87,3 +87,46 @@ public sealed class WpfFileOpenDialogService : IFileOpenDialogService
         return dialog.ShowDialog() == true ? dialog.FileName : null;
     }
 }
+
+/// <summary>
+/// Copies text onto the Windows WPF clipboard.
+/// </summary>
+public sealed class WpfClipboardService : IClipboardService
+{
+    public void SetText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        Clipboard.SetText(text);
+    }
+}
+
+/// <summary>
+/// Swaps between Dark Glass and High Contrast ResourceDictionaries in <see cref="Application.Resources"/>.
+/// </summary>
+public sealed class WpfThemeService : IThemeService
+{
+    public bool IsHighContrast { get; private set; }
+
+    public void ApplyTheme(bool highContrast)
+    {
+        IsHighContrast = highContrast;
+
+        Application? app = Application.Current;
+        if (app is null)
+        {
+            return;
+        }
+
+        string relativePath = highContrast
+            ? "Themes/HighContrastTheme.xaml"
+            : "Themes/DarkGlassTheme.xaml";
+
+        ResourceDictionary nextTheme = new()
+        {
+            Source = new Uri(relativePath, UriKind.Relative)
+        };
+
+        app.Resources.MergedDictionaries.Clear();
+        app.Resources.MergedDictionaries.Add(nextTheme);
+    }
+}

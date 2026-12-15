@@ -119,8 +119,20 @@ public sealed partial class ProfileViewModel : ObservableObject
             JobResponsibilities = profile.JobDescription.Responsibilities;
         }
 
-        await _contextIndexer.IndexProfileAsync(profile, cancellationToken);
         StatusMessage = "Loaded saved candidate profile from local SQLite database.";
+
+        // Refresh FTS5/embedding index in the background so UI startup stays instant.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _contextIndexer.IndexProfileAsync(profile, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogImportFailed(_logger, "BackgroundIndex", ex);
+            }
+        }, CancellationToken.None);
     }
 
     [RelayCommand(CanExecute = nameof(CanExecuteActions))]

@@ -17,6 +17,7 @@ public sealed partial class OllamaEmbeddingProvider : IEmbeddingProvider, IDispo
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
     private readonly ILogger<OllamaEmbeddingProvider> _logger;
+    private DateTimeOffset _offlineCooldownUntilUtc = DateTimeOffset.MinValue;
 
     public OllamaEmbeddingProvider(
         RetrievalOptions options,
@@ -56,6 +57,11 @@ public sealed partial class OllamaEmbeddingProvider : IEmbeddingProvider, IDispo
             return null;
         }
 
+        if (DateTimeOffset.UtcNow < _offlineCooldownUntilUtc)
+        {
+            return null;
+        }
+
         try
         {
             using HttpResponseMessage response = await _httpClient.PostAsJsonAsync(
@@ -82,6 +88,8 @@ public sealed partial class OllamaEmbeddingProvider : IEmbeddingProvider, IDispo
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException)
         {
+            // Avoid burning multiple seconds per chunk when local Ollama is not running.
+            _offlineCooldownUntilUtc = DateTimeOffset.UtcNow.AddSeconds(15);
             LogOllamaUnavailable(_logger, ex.Message);
             return null;
         }

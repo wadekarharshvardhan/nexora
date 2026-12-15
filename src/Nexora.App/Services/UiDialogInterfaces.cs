@@ -31,3 +31,20 @@ public interface IFileOpenDialogService
 {
     string? PickPdfOpenPath(string title);
 }
+
+/// <summary>
+/// Copies generated answers to the system clipboard cleanly without coupling ViewModels to WPF Clipboard.
+/// </summary>
+public interface IClipboardService
+{
+    void SetText(string text);
+}
+
+/// <summary>
+/// Switches the active application theme ResourceDictionary at runtime.
+/// </summary>
+public interface IThemeService
+{
+    bool IsHighContrast { get; }
+    void ApplyTheme(bool highContrast);
+}

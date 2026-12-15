@@ -3,14 +3,16 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:behaviors="clr-namespace:Nexora.App.Behaviors"
         Title="Nexora"
-        Width="920"
-        Height="700"
-        MinWidth="740"
-        MinHeight="560"
-        Background="#F8FAFC"
+        Icon="pack://application:,,,/Assets/logo.png"
+        Width="1360"
+        Height="840"
+        MinWidth="1040"
+        MinHeight="680"
+        Background="{DynamicResource WindowBackgroundBrush}"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
         <Style x:Key="DisabledWhileCapturingStyle" TargetType="Control">
             <Setter Property="IsEnabled" Value="True" />
             <Style.Triggers>
@@ -19,735 +21,870 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="EditableTextBoxStyle" TargetType="TextBox">
-            <Setter Property="Padding" Value="8,6" />
-            <Setter Property="BorderBrush" Value="#CBD5E1" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Background" Value="White" />
-            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
-        </Style>
-        <Style x:Key="MultilineSectionBoxStyle" TargetType="TextBox" BasedOn="{StaticResource EditableTextBoxStyle}">
-            <Setter Property="AcceptsReturn" Value="True" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="MinHeight" Value="74" />
-            <Setter Property="MaxHeight" Value="150" />
+
+        <!-- 200 ms fade + subtle slide entrance animation for glass panels -->
+        <Style x:Key="AnimatedGlassPanelStyle" TargetType="Border" BasedOn="{StaticResource GlassPanelStyle}">
+            <Setter Property="RenderTransform">
+                <Setter.Value>
+                    <TranslateTransform Y="8" />
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Opacity" Value="0" />
+            <Style.Triggers>
+                <EventTrigger RoutedEvent="Loaded">
+                    <BeginStoryboard>
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                             From="0" To="1" Duration="0:0:0.20">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)"
+                                             From="8" To="0" Duration="0:0:0.22">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </EventTrigger>
+            </Style.Triggers>
         </Style>
     </Window.Resources>
 
-    <Grid Margin="20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
+    <!-- Keyboard Shortcuts -->
+    <Window.InputBindings>
+        <KeyBinding Key="S" Modifiers="Control+Shift" Command="{Binding StartCaptureCommand}" />
+        <KeyBinding Key="P" Modifiers="Control" Command="{Binding PauseSessionCommand}" />
+        <KeyBinding Key="X" Modifiers="Control+Shift" Command="{Binding StopCaptureCommand}" />
+        <KeyBinding Key="C" Modifiers="Control+Shift" Command="{Binding CopyAnswerCommand}" />
+        <KeyBinding Key="R" Modifiers="Control" Command="{Binding RegenerateAnswerCommand}" />
+        <KeyBinding Key="E" Modifiers="Control" Command="{Binding ExplainTechnicallyCommand}" />
+        <KeyBinding Key="H" Modifiers="Control" Command="{Binding ToggleHighContrastCommand}" />
+        <KeyBinding Key="OemComma" Modifiers="Control" Command="{Binding OpenSetupDrawerCommand}" />
+    </Window.InputBindings>
 
-        <!-- Persistent Header & Permanent Recording Indicator across all tabs -->
-        <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,14">
-            <StackPanel DockPanel.Dock="Left">
-                <TextBlock Text="Nexora"
-                           FontSize="22"
-                           FontWeight="Bold"
-                           Foreground="#0F172A" />
-                <TextBlock Text="100% free, open-source, local-first interview preparation"
-                           FontSize="12"
-                           Foreground="#475569"
-                           Margin="0,2,0,0" />
-            </StackPanel>
+    <Grid>
+        <!-- Subtle ambient blurred background accents (#1F7BE0 / #0B4FB3), kept strictly behind text layers -->
+        <Canvas IsHitTestVisible="False" Opacity="0.32">
+            <Ellipse Width="460" Height="460" Canvas.Left="-110" Canvas.Top="-140" Fill="#1F7BE0">
+                <Ellipse.Effect>
+                    <BlurEffect Radius="120" />
+                </Ellipse.Effect>
+            </Ellipse>
+            <Ellipse Width="520" Height="520" Canvas.Right="-120" Canvas.Bottom="-160" Fill="#0B4FB3">
+                <Ellipse.Effect>
+                    <BlurEffect Radius="130" />
+                </Ellipse.Effect>
+            </Ellipse>
+        </Canvas>
 
-            <!-- Idle indicator -->
-            <Border DockPanel.Dock="Right"
-                    Background="#E2E8F0"
-                    CornerRadius="14"
-                    Padding="12,6"
-                    VerticalAlignment="Center">
-                <Border.Style>
-                    <Style TargetType="Border">
-                        <Setter Property="Visibility" Value="Visible" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsCapturing}" Value="True">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </Border.Style>
-                <TextBlock Text="Not recording"
-                           FontWeight="SemiBold"
-                           Foreground="#334155" />
-            </Border>
+        <!-- Main App Shell -->
+        <Grid Margin="14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-            <!-- Permanent visible red Recording indicator while capturing -->
-            <Border DockPanel.Dock="Right"
-                    Background="#DC2626"
-                    CornerRadius="14"
-                    Padding="14,6"
-                    VerticalAlignment="Center"
-                    Visibility="{Binding IsCapturing, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse Width="10" Height="10" Fill="White" Margin="0,0,8,0" />
-                    <TextBlock Text="RECORDING"
-                               FontWeight="Bold"
-                               Foreground="White" />
-                </StackPanel>
-            </Border>
-        </DockPanel>
+            <!-- 1. Compact Top Toolbar -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource ToolbarSurfaceBrush}"
+                    BorderBrush="{DynamicResource GlassBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="14,9"
+                    Margin="0,0,0,12"
+                    Effect="{StaticResource PanelShadowEffect}">
+                <DockPanel LastChildFill="False">
+                    <!-- Logo + Name + Recording Status -->
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Image Source="pack://application:,,,/Assets/logo.png"
+                               Width="28"
+                               Height="28"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               AutomationProperties.Name="Nexora Logo"
+                               Margin="0,0,10,0" />
+                        <TextBlock Text="Nexora"
+                                   FontSize="18"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,14,0" />
 
-        <TabControl Grid.Row="1" Background="Transparent" BorderBrush="#CBD5E1">
-            <!-- Tab 1: Audio Capture -->
-            <TabItem Header="Audio Capture" Padding="14,8">
-                <Grid Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-
-                    <!-- Microphone Source Card -->
-                    <Border Grid.Row="0"
-                            Background="White"
-                            BorderBrush="#CBD5E1"
-                            BorderThickness="1"
-                            CornerRadius="8"
-                            Padding="16"
-                            Margin="0,0,0,14">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <CheckBox Grid.Row="0"
-                                      Content="Microphone Source (WASAPI Capture)"
-                                      IsChecked="{Binding CaptureMicrophone}"
-                                      Style="{StaticResource DisabledWhileCapturingStyle}"
-                                      FontWeight="SemiBold"
-                                      FontSize="14"
-                                      Foreground="#0F172A"
-                                      Margin="0,0,0,10" />
-
-                            <Grid Grid.Row="1" Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <ComboBox Grid.Column="0"
-                                          ItemsSource="{Binding MicrophoneDevices}"
-                                          SelectedItem="{Binding SelectedMicrophoneDevice}"
-                                          DisplayMemberPath="FriendlyName"
-                                          Style="{StaticResource DisabledWhileCapturingStyle}"
-                                          Height="32"
-                                          Margin="0,0,10,0" />
-                                <Button Grid.Column="1"
-                                        Content="Save Mic WAV"
-                                        Command="{Binding SaveMicrophoneWavCommand}"
-                                        Padding="14,6"
-                                        Height="32" />
-                            </Grid>
-
-                            <StackPanel Grid.Row="2">
-                                <TextBlock Text="Microphone Level" FontSize="12" Foreground="#475569" Margin="0,0,0,4" />
-                                <ProgressBar Minimum="0"
-                                             Maximum="100"
-                                             Value="{Binding MicrophoneLevel, Mode=OneWay}"
-                                             Height="14"
-                                             Foreground="#16A34A" />
+                        <!-- Always-visible Recording / Paused / Ready Status Badge -->
+                        <Border CornerRadius="12"
+                                Padding="11,4"
+                                VerticalAlignment="Center"
+                                Margin="0,0,14,0"
+                                AutomationProperties.Name="Recording Status">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{DynamicResource IdleBadgeBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsCapturing}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource RecordingBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource PausedBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Fill="White" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                <TextBlock Text="{Binding RecordingStatusLabel}"
+                                           Foreground="White"
+                                           FontSize="11"
+                                           FontWeight="Bold" />
                             </StackPanel>
-                        </Grid>
-                    </Border>
-
-                    <!-- System Audio Source Card -->
-                    <Border Grid.Row="1"
-                            Background="White"
-                            BorderBrush="#CBD5E1"
-                            BorderThickness="1"
-                            CornerRadius="8"
-                            Padding="16"
-                            Margin="0,0,0,18">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <CheckBox Grid.Row="0"
-                                      Content="System Audio Source (WASAPI Loopback)"
-                                      IsChecked="{Binding CaptureSystemAudio}"
-                                      Style="{StaticResource DisabledWhileCapturingStyle}"
-                                      FontWeight="SemiBold"
-                                      FontSize="14"
-                                      Foreground="#0F172A"
-                                      Margin="0,0,0,10" />
-
-                            <Grid Grid.Row="1" Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <ComboBox Grid.Column="0"
-                                          ItemsSource="{Binding SystemDevices}"
-                                          SelectedItem="{Binding SelectedSystemDevice}"
-                                          DisplayMemberPath="FriendlyName"
-                                          Style="{StaticResource DisabledWhileCapturingStyle}"
-                                          Height="32"
-                                          Margin="0,0,10,0" />
-                                <Button Grid.Column="1"
-                                        Content="Save System WAV"
-                                        Command="{Binding SaveSystemWavCommand}"
-                                        Padding="14,6"
-                                        Height="32" />
-                            </Grid>
-
-                            <StackPanel Grid.Row="2">
-                                <TextBlock Text="System Audio Level" FontSize="12" Foreground="#475569" Margin="0,0,0,4" />
-                                <ProgressBar Minimum="0"
-                                             Maximum="100"
-                                             Value="{Binding SystemAudioLevel, Mode=OneWay}"
-                                             Height="14"
-                                             Foreground="#2563EB" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-
-                    <!-- Controls -->
-                    <DockPanel Grid.Row="2" LastChildFill="False" Margin="0,0,0,14">
-                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="Start Capture"
-                                    Command="{Binding StartCaptureCommand}"
-                                    Background="#0F766E"
-                                    Foreground="White"
-                                    FontWeight="SemiBold"
-                                    Padding="18,8"
-                                    Margin="0,0,10,0" />
-                            <Button Content="Stop Capture"
-                                    Command="{Binding StopCaptureCommand}"
-                                    Background="#B91C1C"
-                                    Foreground="White"
-                                    FontWeight="SemiBold"
-                                    Padding="18,8"
-                                    Margin="0,0,10,0" />
-                            <Button Content="Refresh Devices"
-                                    Command="{Binding RefreshDevicesCommand}"
-                                    Padding="14,8" />
-                        </StackPanel>
-
-                        <CheckBox DockPanel.Dock="Right"
-                                  Content="Practice-only mode"
-                                  IsChecked="{Binding IsPracticeMode}"
-                                  Style="{StaticResource DisabledWhileCapturingStyle}"
-                                  VerticalAlignment="Center"
-                                  FontWeight="SemiBold"
-                                  Foreground="#334155" />
-                    </DockPanel>
-
-                    <!-- Status Footer -->
-                    <Border Grid.Row="3"
-                            Background="#F1F5F9"
-                            BorderBrush="#CBD5E1"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="12"
-                            VerticalAlignment="Top">
-                        <TextBlock Text="{Binding StatusMessage}"
-                                   TextWrapping="Wrap"
-                                   Foreground="#1E293B" />
-                    </Border>
-                </Grid>
-            </TabItem>
-
-            <!-- Tab 2: Profile & Documents -->
-            <TabItem Header="Profile &amp; Documents" Padding="14,8">
-                <Grid DataContext="{Binding Profile}" Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-
-                    <!-- Import & Save Toolbar -->
-                    <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,12">
-                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
-                            <Button Content="Import Resume PDF"
-                                    Command="{Binding ImportResumePdfCommand}"
-                                    Background="#0F766E"
-                                    Foreground="White"
-                                    FontWeight="SemiBold"
-                                    Padding="14,8"
-                                    Margin="0,0,10,0" />
-                            <Button Content="Import Job Description PDF"
-                                    Command="{Binding ImportJobDescriptionPdfCommand}"
-                                    Background="#1D4ED8"
-                                    Foreground="White"
-                                    FontWeight="SemiBold"
-                                    Padding="14,8"
-                                    Margin="0,0,10,0" />
-                        </StackPanel>
-
-                        <Button DockPanel.Dock="Right"
-                                Content="Save Profile"
-                                Command="{Binding SaveProfileCommand}"
-                                Background="#334155"
-                                Foreground="White"
-                                FontWeight="SemiBold"
-                                Padding="18,8" />
-                    </DockPanel>
-
-                    <!-- Status Banner -->
-                    <Border Grid.Row="1"
-                            Background="#F1F5F9"
-                            BorderBrush="#CBD5E1"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="10"
-                            Margin="0,0,0,12">
-                        <TextBlock Text="{Binding StatusMessage}"
-                                   TextWrapping="Wrap"
-                                   Foreground="#1E293B" />
-                    </Border>
-
-                    <!-- Editable Sections -->
-                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-                        <StackPanel Margin="0,0,8,8">
-                            <!-- Candidate Metadata -->
-                            <Border Background="White"
-                                    BorderBrush="#CBD5E1"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="14"
-                                    Margin="0,0,0,14">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-
-                                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                        <TextBlock Text="Candidate Name" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                        <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}"
-                                                 Style="{StaticResource EditableTextBoxStyle}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Margin="0,0,10,0">
-                                        <TextBlock Text="Target Role" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                        <TextBox Text="{Binding TargetRole, UpdateSourceTrigger=PropertyChanged}"
-                                                 Style="{StaticResource EditableTextBoxStyle}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2">
-                                        <TextBlock Text="Target Company" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                        <TextBox Text="{Binding TargetCompany, UpdateSourceTrigger=PropertyChanged}"
-                                                 Style="{StaticResource EditableTextBoxStyle}" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-
-                            <!-- Editable Resume Sections -->
-                            <Border Background="White"
-                                    BorderBrush="#CBD5E1"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="14"
-                                    Margin="0,0,0,14">
-                                <StackPanel>
-                                    <TextBlock Text="Resume Sections (Editable)"
-                                               FontSize="15"
-                                               FontWeight="SemiBold"
-                                               Foreground="#0F172A"
-                                               Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Summary" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding ResumeSummary, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Experience" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding ResumeExperience, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Projects" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding ResumeProjects, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Skills" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding ResumeSkills, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Education" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding ResumeEducation, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Certifications" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding ResumeCertifications, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}" />
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Editable Job Description Sections -->
-                            <Border Background="White"
-                                    BorderBrush="#CBD5E1"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="14">
-                                <StackPanel>
-                                    <TextBlock Text="Job Description Sections (Editable)"
-                                               FontSize="15"
-                                               FontWeight="SemiBold"
-                                               Foreground="#0F172A"
-                                               Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Role" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding JobRole, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource EditableTextBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Required Skills" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding JobRequiredSkills, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Nice-to-Have Skills" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding JobNiceToHaveSkills, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}"
-                                             Margin="0,0,0,10" />
-
-                                    <TextBlock Text="Responsibilities" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding JobResponsibilities, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource MultilineSectionBoxStyle}" />
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-                </Grid>
-            </TabItem>
-
-            <!-- Tab 3: Context & Evidence -->
-            <TabItem Header="Context &amp; Evidence" Padding="14,8">
-                <Grid DataContext="{Binding Context}" Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-
-                    <!-- Query Bar -->
-                    <Grid Grid.Row="0" Margin="0,0,0,12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBox Grid.Column="0"
-                                 Text="{Binding QueryText, UpdateSourceTrigger=PropertyChanged}"
-                                 Style="{StaticResource EditableTextBoxStyle}"
-                                 Margin="0,0,10,0" />
-                        <Button Grid.Column="1"
-                                Content="Find Evidence"
-                                Command="{Binding SearchContextCommand}"
-                                Background="#0F766E"
-                                Foreground="White"
-                                FontWeight="SemiBold"
-                                Padding="16,8"
-                                Margin="0,0,10,0" />
-                        <Button Grid.Column="2"
-                                Content="Re-index Profile"
-                                Command="{Binding ReindexProfileCommand}"
-                                Padding="14,8" />
-                    </Grid>
-
-                    <!-- Classification & Mode Metadata -->
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10">
-                        <Border Background="#E0F2FE" CornerRadius="6" Padding="10,5" Margin="0,0,10,0">
-                            <TextBlock Foreground="#0369A1" FontWeight="SemiBold">
-                                <Run Text="Category: " />
-                                <Run Text="{Binding QuestionCategoryText, Mode=OneWay}" />
-                            </TextBlock>
                         </Border>
-                        <Border Background="#EDE9FE" CornerRadius="6" Padding="10,5">
-                            <TextBlock Foreground="#5B21B6" FontWeight="SemiBold">
-                                <Run Text="Search: " />
-                                <Run Text="{Binding SearchModeText, Mode=OneWay}" />
-                            </TextBlock>
+
+                        <!-- Selected Audio Device -->
+                        <ComboBox ItemsSource="{Binding MicrophoneDevices}"
+                                  SelectedItem="{Binding SelectedMicrophoneDevice}"
+                                  DisplayMemberPath="FriendlyName"
+                                  Style="{StaticResource DisabledWhileCapturingStyle}"
+                                  Width="200"
+                                  Height="30"
+                                  VerticalContentAlignment="Center"
+                                  AutomationProperties.Name="Selected Microphone Device"
+                                  Margin="0,0,12,0" />
+
+                        <!-- Answer Mode / Analyze Mode Toggle -->
+                        <Border Background="{DynamicResource InputSurfaceBrush}"
+                                BorderBrush="{DynamicResource GlassBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="4,2"
+                                Margin="0,0,12,0">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton Content="Answer"
+                                             IsChecked="{Binding IsAnswerModeSelected}"
+                                             Style="{StaticResource DarkRadioStyle}"
+                                             AutomationProperties.Name="Answer Mode"
+                                             Margin="6,2,10,2" />
+                                <RadioButton Content="Analyze"
+                                             IsChecked="{Binding IsAnalyzeModeSelected}"
+                                             Style="{StaticResource DarkRadioStyle}"
+                                             AutomationProperties.Name="Analyze Mode"
+                                             Margin="2,2,6,2" />
+                            </StackPanel>
                         </Border>
                     </StackPanel>
 
-                    <!-- Status Banner -->
-                    <Border Grid.Row="2"
-                            Background="#F1F5F9"
-                            BorderBrush="#CBD5E1"
+                    <!-- Right Toolbar Controls -->
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Model Status Pill (opens Setup) -->
+                        <Button Command="{Binding OpenSetupDrawerCommand}"
+                                Style="{StaticResource GlassButtonStyle}"
+                                AutomationProperties.Name="Model Status and Settings"
+                                Margin="0,0,8,0">
+                            <TextBlock Text="{Binding ModelStatusBadge}" FontSize="12" />
+                        </Button>
+
+                        <Button Content="Start"
+                                Command="{Binding StartCaptureCommand}"
+                                Style="{StaticResource PrimaryAccentButtonStyle}"
+                                AutomationProperties.Name="Start Session"
+                                ToolTip="Start Session (Ctrl+Shift+S)"
+                                Margin="0,0,6,0" />
+
+                        <Button Content="{Binding PauseButtonLabel}"
+                                Command="{Binding PauseSessionCommand}"
+                                Style="{StaticResource GlassButtonStyle}"
+                                AutomationProperties.Name="Pause or Resume Session"
+                                ToolTip="Pause / Resume (Ctrl+P)"
+                                Margin="0,0,6,0" />
+
+                        <Button Content="Stop"
+                                Command="{Binding StopCaptureCommand}"
+                                Style="{StaticResource DangerButtonStyle}"
+                                AutomationProperties.Name="Stop Session"
+                                ToolTip="Stop Session (Ctrl+Shift+X)"
+                                Margin="0,0,8,0" />
+
+                        <Button Content="Profile &amp; Setup"
+                                Command="{Binding OpenSetupDrawerCommand}"
+                                Style="{StaticResource GlassButtonStyle}"
+                                AutomationProperties.Name="Open Profile and Setup"
+                                ToolTip="Profile, AI &amp; Audio Setup (Ctrl+,)"
+                                Margin="0,0,6,0" />
+
+                        <Button Content="Contrast"
+                                Command="{Binding ToggleHighContrastCommand}"
+                                Style="{StaticResource GlassButtonStyle}"
+                                AutomationProperties.Name="Toggle High Contrast Theme"
+                                ToolTip="Toggle High Contrast (Ctrl+H)" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 2. Main 3-Column Workspace -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2.2*" MinWidth="260" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="3.5*" MinWidth="380" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="2.3*" MinWidth="270" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left Panel: Virtualized Transcript (Newest at Bottom) -->
+                <Border Grid.Column="0" Style="{StaticResource AnimatedGlassPanelStyle}" Padding="14">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                            <TextBlock Text="Transcript"
+                                       FontSize="15"
+                                       FontWeight="SemiBold"
+                                       DockPanel.Dock="Left" />
+                            <TextBlock Text="Mic &amp; System separate"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       VerticalAlignment="Center"
+                                       HorizontalAlignment="Right" />
+                        </DockPanel>
+
+                        <ListBox Grid.Row="1"
+                                 ItemsSource="{Binding TranscriptItems}"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 VirtualizingPanel.IsVirtualizing="True"
+                                 VirtualizingPanel.VirtualizationMode="Recycling"
+                                 behaviors:AutoScrollBehavior.AutoScrollToEnd="True"
+                                 AutomationProperties.Name="Live Transcript List">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="Margin" Value="0,0,0,8" />
+                                    <Setter Property="Background" Value="Transparent" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource GlassCardStyle}" Padding="10">
+                                        <StackPanel>
+                                            <DockPanel LastChildFill="False" Margin="0,0,0,5">
+                                                <Border DockPanel.Dock="Left"
+                                                        CornerRadius="5"
+                                                        Padding="7,2"
+                                                        Margin="0,0,8,0">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{DynamicResource SystemBadgeBgBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsMicrophone}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource MicBadgeBgBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding SourceLabel}" FontSize="11" FontWeight="SemiBold">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource SystemBadgeFgBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsMicrophone}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource MicBadgeFgBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+                                                <TextBlock DockPanel.Dock="Left"
+                                                           Text="{Binding TimestampText}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource TextMutedBrush}"
+                                                           VerticalAlignment="Center" />
+                                                <Button DockPanel.Dock="Right"
+                                                        Content="Ask"
+                                                        Command="{Binding DataContext.UseTranscriptItemAsQuestionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource GlassButtonStyle}"
+                                                        Padding="8,2"
+                                                        FontSize="11"
+                                                        AutomationProperties.Name="Use Transcript Segment as Question" />
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding Text}"
+                                                       TextWrapping="Wrap"
+                                                       FontSize="13" />
+                                            <TextBlock Text="{Binding DiarizationDisplay}"
+                                                       Visibility="{Binding HasDiarizationHint, Converter={StaticResource BoolToVisibility}}"
+                                                       FontSize="11"
+                                                       Foreground="{DynamicResource TextMutedBrush}"
+                                                       Margin="0,4,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <!-- Quick Question Input -->
+                        <Grid Grid.Row="2" Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0"
+                                     Text="{Binding ManualQuestionInput, UpdateSourceTrigger=PropertyChanged}"
+                                     Style="{StaticResource DarkTextBoxStyle}"
+                                     AutomationProperties.Name="Ask or Simulate Question Input"
+                                     Margin="0,0,8,0">
+                                <TextBox.InputBindings>
+                                    <KeyBinding Key="Return" Command="{Binding SubmitManualQuestionCommand}" />
+                                </TextBox.InputBindings>
+                            </TextBox>
+                            <Button Grid.Column="1"
+                                    Content="Ask"
+                                    Command="{Binding SubmitManualQuestionCommand}"
+                                    Style="{StaticResource PrimaryAccentButtonStyle}"
+                                    AutomationProperties.Name="Submit Question" />
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- Center Panel: Large Central Answer Panel -->
+                <Border Grid.Column="2" Style="{StaticResource AnimatedGlassPanelStyle}" Padding="16">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Detected Question Header -->
+                        <Border Grid.Row="0" Style="{StaticResource GlassCardStyle}" Padding="12" Margin="0,0,0,12">
+                            <StackPanel>
+                                <DockPanel LastChildFill="False" Margin="0,0,0,6">
+                                    <TextBlock DockPanel.Dock="Left"
+                                               Text="DETECTED QUESTION"
+                                               FontSize="11"
+                                               FontWeight="Bold"
+                                               Foreground="{DynamicResource AccentPrimaryBrush}" />
+                                    <Border DockPanel.Dock="Right"
+                                            Background="{DynamicResource SystemBadgeBgBrush}"
+                                            CornerRadius="6"
+                                            Padding="8,2">
+                                        <TextBlock Text="{Binding DetectedCategoryLabel}"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource SystemBadgeFgBrush}" />
+                                    </Border>
+                                </DockPanel>
+                                <TextBox Text="{Binding DetectedQuestion, UpdateSourceTrigger=PropertyChanged}"
+                                         Style="{StaticResource DarkTextBoxStyle}"
+                                         FontSize="14"
+                                         FontWeight="SemiBold"
+                                         TextWrapping="Wrap"
+                                         AutomationProperties.Name="Detected Question" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Answer Title & Missing Evidence Banner -->
+                        <StackPanel Grid.Row="1" Margin="0,0,0,8">
+                            <DockPanel LastChildFill="False">
+                                <TextBlock DockPanel.Dock="Left"
+                                           Text="{Binding AnswerPanelTitle}"
+                                           FontSize="16"
+                                           FontWeight="SemiBold" />
+                                <Border DockPanel.Dock="Right"
+                                        Background="{DynamicResource MicBadgeBgBrush}"
+                                        CornerRadius="6"
+                                        Padding="8,2"
+                                        Visibility="{Binding CopiedBannerVisible, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Text="Copied!"
+                                               FontSize="11"
+                                               FontWeight="Bold"
+                                               Foreground="{DynamicResource MicBadgeFgBrush}" />
+                                </Border>
+                            </DockPanel>
+                            <Border Background="#2D1E0B"
+                                    BorderBrush="#D97706"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="8,5"
+                                    Margin="0,6,0,0"
+                                    Visibility="{Binding HasMissingEvidenceWarning, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Limited or missing evidence in your local profile/JD — answer highlights gaps instead of inventing details."
+                                           FontSize="12"
+                                           Foreground="#FDE68A"
+                                           TextWrapping="Wrap" />
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Streaming Grounded Answer -->
+                        <TextBox Grid.Row="2"
+                                 Text="{Binding StreamedAnswer, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 TextWrapping="Wrap"
+                                 AcceptsReturn="True"
+                                 FontSize="15"
+                                 Style="{StaticResource DarkTextBoxStyle}"
+                                 AutomationProperties.Name="Streamed Grounded Answer" />
+
+                        <!-- Cited Grounding Sources -->
+                        <ItemsControl Grid.Row="3" ItemsSource="{Binding AnswerCitations}" Margin="0,10,0,10">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{DynamicResource SystemBadgeBgBrush}"
+                                            CornerRadius="6"
+                                            Padding="8,3"
+                                            Margin="0,0,6,4">
+                                        <TextBlock Text="{Binding}"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource SystemBadgeFgBrush}" />
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- Answer Action Bar -->
+                        <StackPanel Grid.Row="4" Orientation="Horizontal">
+                            <Button Content="Copy"
+                                    Command="{Binding CopyAnswerCommand}"
+                                    Style="{StaticResource PrimaryAccentButtonStyle}"
+                                    AutomationProperties.Name="Copy Answer"
+                                    ToolTip="Copy Answer (Ctrl+Shift+C)"
+                                    Margin="0,0,8,0" />
+                            <Button Content="Regenerate"
+                                    Command="{Binding RegenerateAnswerCommand}"
+                                    Style="{StaticResource GlassButtonStyle}"
+                                    AutomationProperties.Name="Regenerate Answer"
+                                    ToolTip="Regenerate (Ctrl+R)"
+                                    Margin="0,0,8,0" />
+                            <Button Content="Technical Explanation"
+                                    Command="{Binding ExplainTechnicallyCommand}"
+                                    Style="{StaticResource GlassButtonStyle}"
+                                    AutomationProperties.Name="Technical Explanation"
+                                    ToolTip="Technical Explanation (Ctrl+E)" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Right Panel: Context Evidence & Follow-Up Questions -->
+                <Border Grid.Column="4" Style="{StaticResource AnimatedGlassPanelStyle}" Padding="14">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="2*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0"
+                                   Text="Context &amp; Evidence"
+                                   FontSize="15"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,10" />
+
+                        <ListBox Grid.Row="1"
+                                 ItemsSource="{Binding EvidenceChunks}"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 VirtualizingPanel.IsVirtualizing="True"
+                                 VirtualizingPanel.VirtualizationMode="Recycling"
+                                 AutomationProperties.Name="Retrieved Context Evidence List">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="Margin" Value="0,0,0,8" />
+                                    <Setter Property="Background" Value="Transparent" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource GlassCardStyle}" Padding="10">
+                                        <StackPanel>
+                                            <DockPanel LastChildFill="False" Margin="0,0,0,4">
+                                                <TextBlock DockPanel.Dock="Left"
+                                                           Text="{Binding SourceLabel}"
+                                                           FontSize="11"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource AccentPrimaryBrush}" />
+                                                <TextBlock DockPanel.Dock="Right"
+                                                           Text="{Binding Confidence, StringFormat={}{0:P0}}"
+                                                           FontSize="11"
+                                                           FontWeight="Bold" />
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding ProjectName}"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                                            <TextBlock Text="{Binding Content}"
+                                                       TextWrapping="Wrap"
+                                                       FontSize="12"
+                                                       Margin="0,4,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <TextBlock Grid.Row="2"
+                                   Text="Anticipated Follow-Up Questions"
+                                   FontSize="13"
+                                   FontWeight="SemiBold"
+                                   Margin="0,10,0,8" />
+
+                        <ListBox Grid.Row="3"
+                                 ItemsSource="{Binding FollowUpQuestions}"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 VirtualizingPanel.IsVirtualizing="True"
+                                 AutomationProperties.Name="Follow-up Questions List">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="Margin" Value="0,0,0,6" />
+                                    <Setter Property="Background" Value="Transparent" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource GlassCardStyle}" Padding="8">
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" FontSize="12" />
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- 3. Bottom Status Bar -->
+            <Border Grid.Row="2"
+                    Background="{DynamicResource StatusBarSurfaceBrush}"
+                    BorderBrush="{DynamicResource GlassBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="12,7"
+                    Margin="0,12,0,0">
+                <DockPanel LastChildFill="False">
+                    <!-- Input Meters & Subsystem Statuses -->
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Mic" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <ProgressBar Minimum="0" Maximum="100" Value="{Binding MicrophoneLevel, Mode=OneWay}"
+                                     Width="70" Height="8" Foreground="#22C55E" VerticalAlignment="Center"
+                                     AutomationProperties.Name="Microphone Input Level" Margin="0,0,12,0" />
+
+                        <TextBlock Text="Sys" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <ProgressBar Minimum="0" Maximum="100" Value="{Binding SystemAudioLevel, Mode=OneWay}"
+                                     Width="70" Height="8" Foreground="{DynamicResource AccentPrimaryBrush}" VerticalAlignment="Center"
+                                     AutomationProperties.Name="System Audio Input Level" Margin="0,0,16,0" />
+
+                        <TextBlock Text="{Binding VadStatus}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,16,0" />
+                        <TextBlock Text="{Binding TranscriptionStatus}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,16,0" />
+                        <TextBlock Text="{Binding AiStatus}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <!-- Actionable Errors Only -->
+                    <Border DockPanel.Dock="Right"
+                            Background="{DynamicResource ErrorSurfaceBrush}"
+                            BorderBrush="{DynamicResource ErrorBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="6"
-                            Padding="10"
-                            Margin="0,0,0,12">
-                        <TextBlock Text="{Binding StatusMessage}"
-                                   TextWrapping="Wrap"
-                                   Foreground="#1E293B" />
+                            Padding="10,3"
+                            Visibility="{Binding HasActionableError, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding ActionableErrorMessage}"
+                                       Foreground="{DynamicResource ErrorTextBrush}"
+                                       FontSize="12"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,8,0" />
+                            <Button Content="Dismiss"
+                                    Command="{Binding DismissErrorCommand}"
+                                    Style="{StaticResource GlassButtonStyle}"
+                                    Padding="8,2"
+                                    FontSize="11"
+                                    AutomationProperties.Name="Dismiss Error" />
+                        </StackPanel>
                     </Border>
+                </DockPanel>
+            </Border>
+        </Grid>
 
-                    <!-- Retrieved Evidence Chunks -->
-                    <ListBox Grid.Row="3"
-                             ItemsSource="{Binding EvidenceChunks}"
-                             Background="Transparent"
-                             BorderThickness="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             VirtualizingPanel.IsVirtualizing="True"
-                             VirtualizingPanel.VirtualizationMode="Recycling">
-                        <ListBox.ItemContainerStyle>
-                            <Style TargetType="ListBoxItem">
-                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                <Setter Property="Padding" Value="0" />
-                                <Setter Property="Margin" Value="0,0,0,10" />
-                            </Style>
-                        </ListBox.ItemContainerStyle>
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <Border Background="White"
-                                        BorderBrush="#CBD5E1"
-                                        BorderThickness="1"
-                                        CornerRadius="8"
-                                        Padding="12">
-                                    <StackPanel>
-                                        <DockPanel LastChildFill="False" Margin="0,0,0,6">
-                                            <Border DockPanel.Dock="Left"
-                                                    Background="#ECFDF5"
-                                                    CornerRadius="4"
-                                                    Padding="8,3"
-                                                    Margin="0,0,8,0">
-                                                <TextBlock Text="{Binding SourceLabel}"
-                                                           FontWeight="SemiBold"
-                                                           Foreground="#047857" />
-                                            </Border>
-                                            <TextBlock DockPanel.Dock="Left"
-                                                       Text="{Binding ProjectName}"
-                                                       FontWeight="SemiBold"
-                                                       Foreground="#334155"
-                                                       VerticalAlignment="Center"
-                                                       Margin="0,0,8,0" />
-                                            <TextBlock DockPanel.Dock="Left"
-                                                       Text="{Binding DateRange}"
-                                                       Foreground="#64748B"
-                                                       VerticalAlignment="Center" />
-                                            <TextBlock DockPanel.Dock="Right"
-                                                       Foreground="#0F172A"
-                                                       FontWeight="SemiBold"
-                                                       VerticalAlignment="Center">
-                                                <Run Text="Confidence: " />
-                                                <Run Text="{Binding Confidence, StringFormat={}{0:P0}}" />
-                                            </TextBlock>
-                                        </DockPanel>
-                                        <TextBlock Text="{Binding Content}"
-                                                   TextWrapping="Wrap"
-                                                   Foreground="#1E293B" />
+        <!-- Slide-over Setup Drawer (Profile PDFs, AI & Groq Settings, Audio & Speech Models) -->
+        <Grid Background="#AA040812"
+              Visibility="{Binding IsSetupDrawerOpen, Converter={StaticResource BoolToVisibility}}">
+            <Border HorizontalAlignment="Right"
+                    Width="760"
+                    Margin="16"
+                    Style="{StaticResource AnimatedGlassPanelStyle}"
+                    Padding="20">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,14">
+                        <TextBlock DockPanel.Dock="Left"
+                                   Text="Profile, AI &amp; Audio Setup"
+                                   FontSize="18"
+                                   FontWeight="Bold" />
+                        <Button DockPanel.Dock="Right"
+                                Content="Done"
+                                Command="{Binding CloseSetupDrawerCommand}"
+                                Style="{StaticResource PrimaryAccentButtonStyle}"
+                                AutomationProperties.Name="Close Setup Drawer" />
+                    </DockPanel>
+
+                    <TabControl Grid.Row="1" Background="Transparent" BorderBrush="{DynamicResource GlassBorderBrush}">
+                        <!-- Setup Tab 1: Profile & PDF Import -->
+                        <TabItem Header="Profile &amp; PDFs" Padding="12,6">
+                            <Grid DataContext="{Binding Profile}" Margin="12">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,10">
+                                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                                        <Button Content="Import Resume PDF"
+                                                Command="{Binding ImportResumePdfCommand}"
+                                                Style="{StaticResource PrimaryAccentButtonStyle}"
+                                                AutomationProperties.Name="Import Resume PDF"
+                                                Margin="0,0,8,0" />
+                                        <Button Content="Import Job Description PDF"
+                                                Command="{Binding ImportJobDescriptionPdfCommand}"
+                                                Style="{StaticResource GlassButtonStyle}"
+                                                AutomationProperties.Name="Import Job Description PDF" />
                                     </StackPanel>
-                                </Border>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                </Grid>
-            </TabItem>
+                                    <Button DockPanel.Dock="Right"
+                                            Content="Save Profile"
+                                            Command="{Binding SaveProfileCommand}"
+                                            Style="{StaticResource PrimaryAccentButtonStyle}"
+                                            AutomationProperties.Name="Save Profile" />
+                                </DockPanel>
 
-            <!-- Tab 4: AI Settings & Grounded Answer -->
-            <TabItem Header="AI &amp; Groq" Padding="14,8">
-                <ScrollViewer DataContext="{Binding Assistant}" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="16">
-                        <!-- Provider Selection & API Key Card -->
-                        <Border Background="White"
-                                BorderBrush="#CBD5E1"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Padding="16"
-                                Margin="0,0,0,14">
-                            <StackPanel>
-                                <TextBlock Text="Language Model Provider"
-                                           FontSize="15"
-                                           FontWeight="SemiBold"
-                                           Foreground="#0F172A"
-                                           Margin="0,0,0,8" />
+                                <TextBlock Grid.Row="1"
+                                           Text="{Binding StatusMessage}"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,10" />
 
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                                    <RadioButton Content="Ollama (Local — Default)"
-                                                 IsChecked="{Binding IsOllamaSelected}"
-                                                 FontWeight="SemiBold"
-                                                 Margin="0,0,20,0" />
-                                    <RadioButton Content="Groq Cloud API (Direct — No Ollama needed)"
-                                                 IsChecked="{Binding IsGroqSelected}"
-                                                 FontWeight="SemiBold" />
-                                </StackPanel>
-
-                                <!-- Ollama Settings -->
-                                <Border Background="#F8FAFC"
-                                        BorderBrush="#E2E8F0"
-                                        BorderThickness="1"
-                                        CornerRadius="6"
-                                        Padding="12"
-                                        Margin="0,0,0,10"
-                                        Visibility="{Binding IsOllamaSelected, Converter={StaticResource BoolToVisibility}}">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                            <TextBlock Text="Ollama URL" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                            <TextBox Text="{Binding OllamaBaseUrl, UpdateSourceTrigger=PropertyChanged}"
-                                                     Style="{StaticResource EditableTextBoxStyle}" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1">
-                                            <TextBlock Text="Ollama Model" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                            <TextBox Text="{Binding OllamaModel, UpdateSourceTrigger=PropertyChanged}"
-                                                     Style="{StaticResource EditableTextBoxStyle}" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-
-                                <!-- Groq Settings -->
-                                <Border Background="#F8FAFC"
-                                        BorderBrush="#E2E8F0"
-                                        BorderThickness="1"
-                                        CornerRadius="6"
-                                        Padding="12"
-                                        Margin="0,0,0,10"
-                                        Visibility="{Binding IsGroqSelected, Converter={StaticResource BoolToVisibility}}">
-                                    <StackPanel>
+                                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel Margin="0,0,8,8">
                                         <Grid Margin="0,0,0,10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                                <TextBlock Text="Groq Model" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                                <ComboBox ItemsSource="{Binding SuggestedGroqModels}"
-                                                          Text="{Binding GroqModel, UpdateSourceTrigger=PropertyChanged}"
-                                                          IsEditable="True"
-                                                          Height="32" />
+                                            <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                                <TextBlock Text="Candidate Name" Margin="0,0,0,4" />
+                                                <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBoxStyle}" />
                                             </StackPanel>
-                                            <StackPanel Grid.Column="1">
-                                                <TextBlock Text="Groq API Key (stored encrypted via DPAPI)" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <PasswordBox Grid.Column="0"
-                                                                 behaviors:PasswordBoxBinding.BoundPassword="{Binding GroqApiKeyInput, Mode=TwoWay}"
-                                                                 Padding="8,6"
-                                                                 Height="32" />
-                                                    <Button Grid.Column="1"
-                                                            Content="Clear Key"
-                                                            Command="{Binding ClearGroqKeyCommand}"
-                                                            Padding="10,4"
-                                                            Margin="8,0,0,0"
-                                                            Height="32" />
-                                                </Grid>
+                                            <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                                                <TextBlock Text="Target Role" Margin="0,0,0,4" />
+                                                <TextBox Text="{Binding TargetRole, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBoxStyle}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Target Company" Margin="0,0,0,4" />
+                                                <TextBox Text="{Binding TargetCompany, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBoxStyle}" />
                                             </StackPanel>
                                         </Grid>
 
-                                        <DockPanel LastChildFill="False" Margin="0,0,0,8">
-                                            <TextBlock DockPanel.Dock="Left" FontSize="12" Foreground="#475569">
-                                                <Run Text="Stored key status: " />
-                                                <Run Text="{Binding HasSavedGroqKey, Mode=OneWay}" FontWeight="SemiBold" />
-                                                <Run Text=" (leave blank to keep existing key)" />
-                                            </TextBlock>
-                                        </DockPanel>
+                                        <TextBlock Text="Summary" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding ResumeSummary, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,8" />
 
-                                        <CheckBox Content="I explicitly allow sending my interview question and retrieved profile context to Groq Cloud API"
-                                                  IsChecked="{Binding AllowCloudInference}"
-                                                  FontWeight="SemiBold"
-                                                  Foreground="#0F172A" />
+                                        <TextBlock Text="Experience" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding ResumeExperience, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Projects" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding ResumeProjects, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Skills" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding ResumeSkills, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Education" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding ResumeEducation, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Certifications" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding ResumeCertifications, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,12" />
+
+                                        <TextBlock Text="Job Role" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding JobRole, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBoxStyle}" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Required Skills" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding JobRequiredSkills, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Nice-to-Have Skills" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding JobNiceToHaveSkills, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Responsibilities" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding JobResponsibilities, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkMultilineBoxStyle}" />
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Grid>
+                        </TabItem>
+
+                        <!-- Setup Tab 2: AI & Groq Settings -->
+                        <TabItem Header="AI &amp; Groq" Padding="12,6">
+                            <ScrollViewer DataContext="{Binding Assistant}" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="12">
+                                    <TextBlock Text="Language Model Backend" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                        <RadioButton Content="Ollama (Local — Default)"
+                                                     IsChecked="{Binding IsOllamaSelected}"
+                                                     Style="{StaticResource DarkRadioStyle}"
+                                                     Margin="0,0,18,0" />
+                                        <RadioButton Content="Groq Cloud API (Direct — No Ollama needed)"
+                                                     IsChecked="{Binding IsGroqSelected}"
+                                                     Style="{StaticResource DarkRadioStyle}" />
+                                    </StackPanel>
+
+                                    <Border Style="{StaticResource GlassCardStyle}" Padding="12" Margin="0,0,0,12"
+                                            Visibility="{Binding IsOllamaSelected, Converter={StaticResource BoolToVisibility}}">
+                                        <StackPanel>
+                                            <TextBlock Text="Ollama URL" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding OllamaBaseUrl, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBoxStyle}" Margin="0,0,0,8" />
+                                            <TextBlock Text="Ollama Model" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding OllamaModel, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBoxStyle}" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource GlassCardStyle}" Padding="12" Margin="0,0,0,12"
+                                            Visibility="{Binding IsGroqSelected, Converter={StaticResource BoolToVisibility}}">
+                                        <StackPanel>
+                                            <TextBlock Text="Groq Model" Margin="0,0,0,4" />
+                                            <ComboBox ItemsSource="{Binding SuggestedGroqModels}"
+                                                      Text="{Binding GroqModel, UpdateSourceTrigger=PropertyChanged}"
+                                                      IsEditable="True"
+                                                      Height="32"
+                                                      Margin="0,0,0,10" />
+
+                                            <TextBlock Text="Groq API Key (encrypted locally via DPAPI)" Margin="0,0,0,4" />
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <PasswordBox Grid.Column="0"
+                                                             behaviors:PasswordBoxBinding.BoundPassword="{Binding GroqApiKeyInput, Mode=TwoWay}"
+                                                             Padding="8,6"
+                                                             Height="32"
+                                                             AutomationProperties.Name="Groq API Key Input" />
+                                                <Button Grid.Column="1"
+                                                        Content="Clear Key"
+                                                        Command="{Binding ClearGroqKeyCommand}"
+                                                        Style="{StaticResource GlassButtonStyle}"
+                                                        Margin="8,0,0,0" />
+                                            </Grid>
+
+                                            <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8">
+                                                <Run Text="Stored key present: " />
+                                                <Run Text="{Binding HasSavedGroqKey, Mode=OneWay}" FontWeight="Bold" />
+                                            </TextBlock>
+
+                                            <CheckBox Content="I explicitly allow sending my interview question and retrieved context to Groq Cloud API"
+                                                      IsChecked="{Binding AllowCloudInference}"
+                                                      Style="{StaticResource DarkCheckBoxStyle}"
+                                                      AutomationProperties.Name="Allow Cloud Inference Opt-In" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Button Content="Save AI Settings"
+                                            Command="{Binding SaveSettingsCommand}"
+                                            Style="{StaticResource PrimaryAccentButtonStyle}"
+                                            HorizontalAlignment="Left"
+                                            Margin="0,0,0,10"
+                                            AutomationProperties.Name="Save AI Settings" />
+
+                                    <TextBlock Text="{Binding StatusMessage}"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </TabItem>
+
+                        <!-- Setup Tab 3: Audio & Speech Models -->
+                        <TabItem Header="Audio &amp; Speech" Padding="12,6">
+                            <StackPanel Margin="12">
+                                <CheckBox Content="Capture Microphone (WASAPI)"
+                                          IsChecked="{Binding CaptureMicrophone}"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,0,8" />
+
+                                <CheckBox Content="Capture System Audio (WASAPI Loopback)"
+                                          IsChecked="{Binding CaptureSystemAudio}"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,0,6" />
+                                <ComboBox ItemsSource="{Binding SystemDevices}"
+                                          SelectedItem="{Binding SelectedSystemDevice}"
+                                          DisplayMemberPath="FriendlyName"
+                                          Style="{StaticResource DisabledWhileCapturingStyle}"
+                                          Height="32"
+                                          Margin="0,0,0,12" />
+
+                                <CheckBox Content="Practice-only mode"
+                                          IsChecked="{Binding IsPracticeMode}"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,0,14" />
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
+                                    <Button Content="Save Mic WAV"
+                                            Command="{Binding SaveMicrophoneWavCommand}"
+                                            Style="{StaticResource GlassButtonStyle}"
+                                            Margin="0,0,8,0" />
+                                    <Button Content="Save System WAV"
+                                            Command="{Binding SaveSystemWavCommand}"
+                                            Style="{StaticResource GlassButtonStyle}"
+                                            Margin="0,0,8,0" />
+                                    <Button Content="Refresh Devices"
+                                            Command="{Binding RefreshDevicesCommand}"
+                                            Style="{StaticResource GlassButtonStyle}" />
+                                </StackPanel>
+
+                                <Border Style="{StaticResource GlassCardStyle}" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock Text="Local Speech Models (Silero VAD + Whisper Tiny)"
+                                                   FontWeight="SemiBold"
+                                                   Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding SpeechModelsStatusText}"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,8" />
+                                        <ProgressBar Minimum="0"
+                                                     Maximum="100"
+                                                     Value="{Binding SpeechModelDownloadProgress, Mode=OneWay}"
+                                                     Height="10"
+                                                     Foreground="{DynamicResource AccentPrimaryBrush}"
+                                                     Margin="0,0,0,10" />
+                                        <Button Content="Download &amp; Verify Speech Models"
+                                                Command="{Binding DownloadSpeechModelsCommand}"
+                                                Style="{StaticResource PrimaryAccentButtonStyle}"
+                                                HorizontalAlignment="Left"
+                                                AutomationProperties.Name="Download Speech Models" />
                                     </StackPanel>
                                 </Border>
-
-                                <DockPanel LastChildFill="False">
-                                    <Button DockPanel.Dock="Left"
-                                            Content="Save AI Settings"
-                                            Command="{Binding SaveSettingsCommand}"
-                                            Background="#334155"
-                                            Foreground="White"
-                                            FontWeight="SemiBold"
-                                            Padding="16,8" />
-                                    <TextBlock DockPanel.Dock="Right"
-                                               Text="{Binding StatusMessage}"
-                                               VerticalAlignment="Center"
-                                               TextWrapping="Wrap"
-                                               MaxWidth="560"
-                                               Foreground="#1E293B" />
-                                </DockPanel>
                             </StackPanel>
-                        </Border>
-
-                        <!-- Grounded Answer Generator Card -->
-                        <Border Background="White"
-                                BorderBrush="#CBD5E1"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Padding="16">
-                            <StackPanel>
-                                <TextBlock Text="Grounded Answer Test"
-                                           FontSize="15"
-                                           FontWeight="SemiBold"
-                                           Foreground="#0F172A"
-                                           Margin="0,0,0,8" />
-
-                                <Grid Margin="0,0,0,10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Grid.Column="0"
-                                             Text="{Binding QuestionText, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource EditableTextBoxStyle}"
-                                             Margin="0,0,10,0" />
-                                    <Button Grid.Column="1"
-                                            Content="Generate Answer"
-                                            Command="{Binding GenerateAnswerCommand}"
-                                            Background="#0F766E"
-                                            Foreground="White"
-                                            FontWeight="SemiBold"
-                                            Padding="16,8" />
-                                </Grid>
-
-                                <TextBlock Text="{Binding EvidenceSummary}"
-                                           FontSize="12"
-                                           FontWeight="SemiBold"
-                                           Foreground="#475569"
-                                           Margin="0,0,0,8" />
-
-                                <TextBox Text="{Binding AnswerText, Mode=OneWay}"
-                                         IsReadOnly="True"
-                                         AcceptsReturn="True"
-                                         TextWrapping="Wrap"
-                                         MinHeight="180"
-                                         Style="{StaticResource EditableTextBoxStyle}"
-                                         Margin="0,0,0,8" />
-
-                                <ItemsControl ItemsSource="{Binding CitedSources}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <WrapPanel />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Border Background="#ECFDF5"
-                                                    CornerRadius="4"
-                                                    Padding="8,3"
-                                                    Margin="0,0,6,4">
-                                                <TextBlock Text="{Binding}"
-                                                           FontSize="12"
-                                                           FontWeight="SemiBold"
-                                                           Foreground="#047857" />
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </ScrollViewer>
-            </TabItem>
-        </TabControl>
+                        </TabItem>
+                    </TabControl>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </Window>
