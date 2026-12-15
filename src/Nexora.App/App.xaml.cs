@@ -39,6 +39,9 @@ public partial class App : Application
             ProfileViewModel profileViewModel = _host.Services.GetRequiredService<ProfileViewModel>();
             await profileViewModel.LoadProfileCommand.ExecuteAsync(null);
 
+            AiAssistantViewModel aiAssistantViewModel = _host.Services.GetRequiredService<AiAssistantViewModel>();
+            await aiAssistantViewModel.LoadSettingsCommand.ExecuteAsync(null);
+
             MainWindow mainWindow = _host.Services.GetRequiredService<MainWindow>();
             MainWindow = mainWindow;
             mainWindow.Show();

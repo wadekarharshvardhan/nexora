@@ -16,6 +16,7 @@ public sealed partial class ProfileViewModel : ObservableObject
 {
     private readonly IDocumentImportService _importService;
     private readonly ISettingsRepository _settingsRepository;
+    private readonly IContextIndexer _contextIndexer;
     private readonly IFileOpenDialogService _fileOpenDialogService;
     private readonly ILogger<ProfileViewModel> _logger;
 
@@ -70,11 +71,13 @@ public sealed partial class ProfileViewModel : ObservableObject
     public ProfileViewModel(
         IDocumentImportService importService,
         ISettingsRepository settingsRepository,
+        IContextIndexer contextIndexer,
         IFileOpenDialogService fileOpenDialogService,
         ILogger<ProfileViewModel> logger)
     {
         _importService = importService ?? throw new ArgumentNullException(nameof(importService));
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
+        _contextIndexer = contextIndexer ?? throw new ArgumentNullException(nameof(contextIndexer));
         _fileOpenDialogService = fileOpenDialogService ?? throw new ArgumentNullException(nameof(fileOpenDialogService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -116,6 +119,7 @@ public sealed partial class ProfileViewModel : ObservableObject
             JobResponsibilities = profile.JobDescription.Responsibilities;
         }
 
+        await _contextIndexer.IndexProfileAsync(profile, cancellationToken);
         StatusMessage = "Loaded saved candidate profile from local SQLite database.";
     }
 
@@ -251,6 +255,7 @@ public sealed partial class ProfileViewModel : ObservableObject
             job);
 
         await _settingsRepository.SaveProfileAsync(profile, cancellationToken);
+        await _contextIndexer.IndexProfileAsync(profile, cancellationToken);
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to import {DocumentKind} PDF.")]

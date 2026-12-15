@@ -83,8 +83,22 @@ public sealed class MainViewModelTests
         ProfileViewModel profileVm = new(
             Substitute.For<IDocumentImportService>(),
             settings,
+            Substitute.For<IContextIndexer>(),
             Substitute.For<IFileOpenDialogService>(),
             NullLogger<ProfileViewModel>.Instance);
+
+        ContextViewModel contextVm = new(
+            Substitute.For<IContextRetriever>(),
+            Substitute.For<IContextIndexer>(),
+            settings);
+
+        AiAssistantViewModel assistantVm = new(
+            Substitute.For<IAiSettingsService>(),
+            Substitute.For<IContextRetriever>(),
+            settings,
+            Substitute.For<ILanguageModel>(),
+            dispatcher,
+            NullLogger<AiAssistantViewModel>.Instance);
 
         MainViewModel vm = new(
             enumerator,
@@ -94,6 +108,8 @@ public sealed class MainViewModelTests
             fileSave,
             dispatcher,
             profileVm,
+            contextVm,
+            assistantVm,
             NullLogger<MainViewModel>.Instance);
 
         return (vm, capture, settings, consent);

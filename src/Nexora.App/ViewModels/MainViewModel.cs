@@ -75,6 +75,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         IFileSaveDialogService fileSaveDialogService,
         IUiDispatcher uiDispatcher,
         ProfileViewModel profile,
+        ContextViewModel context,
+        AiAssistantViewModel assistant,
         ILogger<MainViewModel> logger)
     {
         _deviceEnumerator = deviceEnumerator ?? throw new ArgumentNullException(nameof(deviceEnumerator));
@@ -84,6 +86,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _fileSaveDialogService = fileSaveDialogService ?? throw new ArgumentNullException(nameof(fileSaveDialogService));
         _uiDispatcher = uiDispatcher ?? throw new ArgumentNullException(nameof(uiDispatcher));
         Profile = profile ?? throw new ArgumentNullException(nameof(profile));
+        Context = context ?? throw new ArgumentNullException(nameof(context));
+        Assistant = assistant ?? throw new ArgumentNullException(nameof(assistant));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _deviceEnumerator.DevicesChanged += OnDevicesChanged;
@@ -107,6 +111,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     public ProfileViewModel Profile { get; }
+    public ContextViewModel Context { get; }
+    public AiAssistantViewModel Assistant { get; }
     public ObservableCollection<AudioDeviceInfo> MicrophoneDevices { get; } = [];
     public ObservableCollection<AudioDeviceInfo> SystemDevices { get; } = [];
 

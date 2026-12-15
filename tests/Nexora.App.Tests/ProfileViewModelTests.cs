@@ -34,7 +34,12 @@ public sealed class ProfileViewModelTests
                 new ParsedJobDescription("Staff .NET Engineer", "C#, SQLite", "ONNX", "Build desktop apps"),
                 FromCache: true));
 
-        ProfileViewModel vm = new(importService, settings, fileDialog, NullLogger<ProfileViewModel>.Instance);
+        ProfileViewModel vm = new(
+            importService,
+            settings,
+            Substitute.For<IContextIndexer>(),
+            fileDialog,
+            NullLogger<ProfileViewModel>.Instance);
 
         await vm.ImportResumePdfCommand.ExecuteAsync(null);
         await vm.ImportJobDescriptionPdfCommand.ExecuteAsync(null);
@@ -73,7 +78,12 @@ public sealed class ProfileViewModelTests
                 "This PDF contains no selectable text and appears to be scanned. OCR is needed before Nexora can import it.",
                 isOcrRequired: true));
 
-        ProfileViewModel vm = new(importService, settings, fileDialog, NullLogger<ProfileViewModel>.Instance);
+        ProfileViewModel vm = new(
+            importService,
+            settings,
+            Substitute.For<IContextIndexer>(),
+            fileDialog,
+            NullLogger<ProfileViewModel>.Instance);
 
         await vm.ImportResumePdfCommand.ExecuteAsync(null);
 
@@ -98,7 +108,12 @@ public sealed class ProfileViewModelTests
 
         settings.GetProfileAsync(Arg.Any<CancellationToken>()).Returns(saved);
 
-        ProfileViewModel vm = new(importService, settings, fileDialog, NullLogger<ProfileViewModel>.Instance);
+        ProfileViewModel vm = new(
+            importService,
+            settings,
+            Substitute.For<IContextIndexer>(),
+            fileDialog,
+            NullLogger<ProfileViewModel>.Instance);
         await vm.LoadProfileCommand.ExecuteAsync(null);
 
         vm.DisplayName.Should().Be("Rohan");

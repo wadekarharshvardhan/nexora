@@ -25,7 +25,7 @@ public sealed record DocumentRecord(
     DateTimeOffset UpdatedAtUtc);
 
 /// <summary>
-/// Represents a searchable text chunk extracted from a <see cref="DocumentRecord"/>.
+/// Represents a searchable text chunk extracted from a <see cref="DocumentRecord"/> with section metadata.
 /// </summary>
 public sealed record DocumentChunkRecord(
     Guid Id,
@@ -33,7 +33,11 @@ public sealed record DocumentChunkRecord(
     int ChunkIndex,
     string Content,
     int TokenCount,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    string Section = "",
+    string? ProjectName = null,
+    string? DateRange = null,
+    string SourceLabel = "");
 
 /// <summary>
 /// Represents a dense vector embedding associated with a <see cref="DocumentChunkRecord"/>.

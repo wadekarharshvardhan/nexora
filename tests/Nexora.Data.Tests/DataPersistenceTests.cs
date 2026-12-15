@@ -214,7 +214,7 @@ public sealed class DataPersistenceTests
         };
         SqliteConnectionFactory connectionFactory = new(options);
 
-        IReadOnlyList<DatabaseMigration> v1Only = EmbeddedMigrationProvider.LoadMigrations();
+        IReadOnlyList<DatabaseMigration> v1Only = [.. EmbeddedMigrationProvider.LoadMigrations().Where(m => m.Version == 1)];
         DatabaseMigrationRunner v1Runner = new(
             options,
             connectionFactory,
@@ -236,18 +236,18 @@ public sealed class DataPersistenceTests
         await settingsRepo.SaveProfileAsync(profile);
         await sessionRepo.SaveSessionAsync(session);
 
-        // Now upgrade from v1 -> v2 with a new schema migration.
-        List<DatabaseMigration> v2Migrations =
+        // Now upgrade from v1 -> v100 with a new schema migration.
+        List<DatabaseMigration> upgradedMigrations =
         [
             .. v1Only,
-            new DatabaseMigration(2, "AddSessionSummary", "ALTER TABLE Sessions ADD COLUMN Summary TEXT NULL;")
+            new DatabaseMigration(100, "AddSessionSummary", "ALTER TABLE Sessions ADD COLUMN Summary TEXT NULL;")
         ];
 
         DatabaseMigrationRunner upgradeRunner = new(
             options,
             connectionFactory,
             NullLogger<DatabaseMigrationRunner>.Instance,
-            v2Migrations);
+            upgradedMigrations);
 
         string? backupPath = await upgradeRunner.MigrateAsync();
 
@@ -258,13 +258,13 @@ public sealed class DataPersistenceTests
         string? secondRunBackup = await upgradeRunner.MigrateAsync();
         secondRunBackup.Should().BeNull();
 
-        // Verify v1 data survived and v2 column exists.
+        // Verify v1 data survived and v100 column exists.
         (await settingsRepo.GetProfileAsync()).Should().Be(profile);
         (await sessionRepo.GetSessionByIdAsync(sessionId)).Should().Be(session);
 
         await using SqliteConnection connection = await connectionFactory.OpenConnectionAsync();
         List<int> appliedVersions = [.. await connection.QueryAsync<int>("SELECT Version FROM SchemaMigrations ORDER BY Version;")];
-        appliedVersions.Should().Equal(1, 2);
+        appliedVersions.Should().Equal(1, 100);
 
         List<string> sessionColumns = [.. await connection.QueryAsync<string>("SELECT name FROM pragma_table_info('Sessions');")];
         sessionColumns.Should().Contain("Summary");

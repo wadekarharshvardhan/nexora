@@ -13,8 +13,12 @@ public interface IDocumentRepository : IRepository
     Task DeleteDocumentAsync(Guid documentId, CancellationToken cancellationToken = default);
 
     Task SaveChunksAsync(IReadOnlyList<DocumentChunkRecord> chunks, CancellationToken cancellationToken = default);
+    Task ReplaceChunksForDocumentAsync(Guid documentId, IReadOnlyList<DocumentChunkRecord> chunks, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DocumentChunkRecord>> GetChunksByDocumentIdAsync(Guid documentId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DocumentChunkRecord>> GetAllChunksAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FtsChunkMatch>> SearchChunksFtsAsync(string ftsMatchQuery, int limit, CancellationToken cancellationToken = default);
 
     Task SaveEmbeddingAsync(EmbeddingRecord embedding, CancellationToken cancellationToken = default);
     Task<EmbeddingRecord?> GetEmbeddingByChunkIdAsync(Guid chunkId, string modelName, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EmbeddingRecord>> GetEmbeddingsByModelAsync(string modelName, CancellationToken cancellationToken = default);
 }

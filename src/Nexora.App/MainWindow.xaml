@@ -1,6 +1,7 @@
 <Window x:Class="Nexora.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:Nexora.App.Behaviors"
         Title="Nexora"
         Width="920"
         Height="700"
@@ -420,6 +421,332 @@
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
+            </TabItem>
+
+            <!-- Tab 3: Context & Evidence -->
+            <TabItem Header="Context &amp; Evidence" Padding="14,8">
+                <Grid DataContext="{Binding Context}" Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Query Bar -->
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding QueryText, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource EditableTextBoxStyle}"
+                                 Margin="0,0,10,0" />
+                        <Button Grid.Column="1"
+                                Content="Find Evidence"
+                                Command="{Binding SearchContextCommand}"
+                                Background="#0F766E"
+                                Foreground="White"
+                                FontWeight="SemiBold"
+                                Padding="16,8"
+                                Margin="0,0,10,0" />
+                        <Button Grid.Column="2"
+                                Content="Re-index Profile"
+                                Command="{Binding ReindexProfileCommand}"
+                                Padding="14,8" />
+                    </Grid>
+
+                    <!-- Classification & Mode Metadata -->
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10">
+                        <Border Background="#E0F2FE" CornerRadius="6" Padding="10,5" Margin="0,0,10,0">
+                            <TextBlock Foreground="#0369A1" FontWeight="SemiBold">
+                                <Run Text="Category: " />
+                                <Run Text="{Binding QuestionCategoryText, Mode=OneWay}" />
+                            </TextBlock>
+                        </Border>
+                        <Border Background="#EDE9FE" CornerRadius="6" Padding="10,5">
+                            <TextBlock Foreground="#5B21B6" FontWeight="SemiBold">
+                                <Run Text="Search: " />
+                                <Run Text="{Binding SearchModeText, Mode=OneWay}" />
+                            </TextBlock>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Status Banner -->
+                    <Border Grid.Row="2"
+                            Background="#F1F5F9"
+                            BorderBrush="#CBD5E1"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="10"
+                            Margin="0,0,0,12">
+                        <TextBlock Text="{Binding StatusMessage}"
+                                   TextWrapping="Wrap"
+                                   Foreground="#1E293B" />
+                    </Border>
+
+                    <!-- Retrieved Evidence Chunks -->
+                    <ListBox Grid.Row="3"
+                             ItemsSource="{Binding EvidenceChunks}"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True"
+                             VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0,0,0,10" />
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="White"
+                                        BorderBrush="#CBD5E1"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="12">
+                                    <StackPanel>
+                                        <DockPanel LastChildFill="False" Margin="0,0,0,6">
+                                            <Border DockPanel.Dock="Left"
+                                                    Background="#ECFDF5"
+                                                    CornerRadius="4"
+                                                    Padding="8,3"
+                                                    Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding SourceLabel}"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#047857" />
+                                            </Border>
+                                            <TextBlock DockPanel.Dock="Left"
+                                                       Text="{Binding ProjectName}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="#334155"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,8,0" />
+                                            <TextBlock DockPanel.Dock="Left"
+                                                       Text="{Binding DateRange}"
+                                                       Foreground="#64748B"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock DockPanel.Dock="Right"
+                                                       Foreground="#0F172A"
+                                                       FontWeight="SemiBold"
+                                                       VerticalAlignment="Center">
+                                                <Run Text="Confidence: " />
+                                                <Run Text="{Binding Confidence, StringFormat={}{0:P0}}" />
+                                            </TextBlock>
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding Content}"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="#1E293B" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 4: AI Settings & Grounded Answer -->
+            <TabItem Header="AI &amp; Groq" Padding="14,8">
+                <ScrollViewer DataContext="{Binding Assistant}" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="16">
+                        <!-- Provider Selection & API Key Card -->
+                        <Border Background="White"
+                                BorderBrush="#CBD5E1"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="16"
+                                Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="Language Model Provider"
+                                           FontSize="15"
+                                           FontWeight="SemiBold"
+                                           Foreground="#0F172A"
+                                           Margin="0,0,0,8" />
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                    <RadioButton Content="Ollama (Local — Default)"
+                                                 IsChecked="{Binding IsOllamaSelected}"
+                                                 FontWeight="SemiBold"
+                                                 Margin="0,0,20,0" />
+                                    <RadioButton Content="Groq Cloud API (Direct — No Ollama needed)"
+                                                 IsChecked="{Binding IsGroqSelected}"
+                                                 FontWeight="SemiBold" />
+                                </StackPanel>
+
+                                <!-- Ollama Settings -->
+                                <Border Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="12"
+                                        Margin="0,0,0,10"
+                                        Visibility="{Binding IsOllamaSelected, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                            <TextBlock Text="Ollama URL" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding OllamaBaseUrl, UpdateSourceTrigger=PropertyChanged}"
+                                                     Style="{StaticResource EditableTextBoxStyle}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="Ollama Model" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                            <TextBox Text="{Binding OllamaModel, UpdateSourceTrigger=PropertyChanged}"
+                                                     Style="{StaticResource EditableTextBoxStyle}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Groq Settings -->
+                                <Border Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="12"
+                                        Margin="0,0,0,10"
+                                        Visibility="{Binding IsGroqSelected, Converter={StaticResource BoolToVisibility}}">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                                <TextBlock Text="Groq Model" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                                <ComboBox ItemsSource="{Binding SuggestedGroqModels}"
+                                                          Text="{Binding GroqModel, UpdateSourceTrigger=PropertyChanged}"
+                                                          IsEditable="True"
+                                                          Height="32" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock Text="Groq API Key (stored encrypted via DPAPI)" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <PasswordBox Grid.Column="0"
+                                                                 behaviors:PasswordBoxBinding.BoundPassword="{Binding GroqApiKeyInput, Mode=TwoWay}"
+                                                                 Padding="8,6"
+                                                                 Height="32" />
+                                                    <Button Grid.Column="1"
+                                                            Content="Clear Key"
+                                                            Command="{Binding ClearGroqKeyCommand}"
+                                                            Padding="10,4"
+                                                            Margin="8,0,0,0"
+                                                            Height="32" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <DockPanel LastChildFill="False" Margin="0,0,0,8">
+                                            <TextBlock DockPanel.Dock="Left" FontSize="12" Foreground="#475569">
+                                                <Run Text="Stored key status: " />
+                                                <Run Text="{Binding HasSavedGroqKey, Mode=OneWay}" FontWeight="SemiBold" />
+                                                <Run Text=" (leave blank to keep existing key)" />
+                                            </TextBlock>
+                                        </DockPanel>
+
+                                        <CheckBox Content="I explicitly allow sending my interview question and retrieved profile context to Groq Cloud API"
+                                                  IsChecked="{Binding AllowCloudInference}"
+                                                  FontWeight="SemiBold"
+                                                  Foreground="#0F172A" />
+                                    </StackPanel>
+                                </Border>
+
+                                <DockPanel LastChildFill="False">
+                                    <Button DockPanel.Dock="Left"
+                                            Content="Save AI Settings"
+                                            Command="{Binding SaveSettingsCommand}"
+                                            Background="#334155"
+                                            Foreground="White"
+                                            FontWeight="SemiBold"
+                                            Padding="16,8" />
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Text="{Binding StatusMessage}"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap"
+                                               MaxWidth="560"
+                                               Foreground="#1E293B" />
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Grounded Answer Generator Card -->
+                        <Border Background="White"
+                                BorderBrush="#CBD5E1"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="16">
+                            <StackPanel>
+                                <TextBlock Text="Grounded Answer Test"
+                                           FontSize="15"
+                                           FontWeight="SemiBold"
+                                           Foreground="#0F172A"
+                                           Margin="0,0,0,8" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0"
+                                             Text="{Binding QuestionText, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource EditableTextBoxStyle}"
+                                             Margin="0,0,10,0" />
+                                    <Button Grid.Column="1"
+                                            Content="Generate Answer"
+                                            Command="{Binding GenerateAnswerCommand}"
+                                            Background="#0F766E"
+                                            Foreground="White"
+                                            FontWeight="SemiBold"
+                                            Padding="16,8" />
+                                </Grid>
+
+                                <TextBlock Text="{Binding EvidenceSummary}"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="#475569"
+                                           Margin="0,0,0,8" />
+
+                                <TextBox Text="{Binding AnswerText, Mode=OneWay}"
+                                         IsReadOnly="True"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         MinHeight="180"
+                                         Style="{StaticResource EditableTextBoxStyle}"
+                                         Margin="0,0,0,8" />
+
+                                <ItemsControl ItemsSource="{Binding CitedSources}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#ECFDF5"
+                                                    CornerRadius="4"
+                                                    Padding="8,3"
+                                                    Margin="0,0,6,4">
+                                                <TextBlock Text="{Binding}"
+                                                           FontSize="12"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#047857" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
     </Grid>
