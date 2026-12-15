@@ -1,0 +1,3 @@
+[*.cs]
+# Allow standard Method_Scenario_ExpectedBehavior naming in test methods.
+dotnet_diagnostic.CA1707.severity = none

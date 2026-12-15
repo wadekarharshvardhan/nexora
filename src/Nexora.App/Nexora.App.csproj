@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nexora.App.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="appsettings.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.5" />
+    <PackageReference Include="Serilog" Version="4.4.2" />
+    <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
+    <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nexora.Core\Nexora.Core.csproj" />
+    <ProjectReference Include="..\Nexora.Audio\Nexora.Audio.csproj" />
+    <ProjectReference Include="..\Nexora.Speech\Nexora.Speech.csproj" />
+    <ProjectReference Include="..\Nexora.Documents\Nexora.Documents.csproj" />
+    <ProjectReference Include="..\Nexora.Retrieval\Nexora.Retrieval.csproj" />
+    <ProjectReference Include="..\Nexora.Ai\Nexora.Ai.csproj" />
+    <ProjectReference Include="..\Nexora.Data\Nexora.Data.csproj" />
+  </ItemGroup>
+
+</Project>
