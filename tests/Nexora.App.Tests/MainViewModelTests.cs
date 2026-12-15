@@ -6,6 +6,7 @@ using Nexora.App.Services;
 using Nexora.App.ViewModels;
 using Nexora.Core.Abstractions;
 using Nexora.Core.Models;
+using Nexora.Core.Pipeline;
 using Nexora.Speech.Configuration;
 using Nexora.Speech.Models;
 using Nexora.Speech.Questions;
@@ -113,6 +114,8 @@ public sealed class MainViewModelTests
             vm.ManualQuestionInput = "Tell me about the Nexora project?";
             await vm.SubmitManualQuestionCommand.ExecuteAsync(null);
 
+            await WaitUntilAsync(() => vm.StreamedAnswer == "I built Nexora with NAudio and SQLite.");
+
             vm.DetectedQuestion.Should().Be("Tell me about the Nexora project?");
             vm.StreamedAnswer.Should().Be("I built Nexora with NAudio and SQLite.");
             vm.EvidenceChunks.Should().ContainSingle();
@@ -126,6 +129,7 @@ public sealed class MainViewModelTests
 
             // 4. Technical Explanation button
             await vm.ExplainTechnicallyCommand.ExecuteAsync(null);
+            await WaitUntilAsync(() => vm.StreamedAnswer == "Technical deep dive: dual WASAPI channels.");
             vm.StreamedAnswer.Should().Be("Technical deep dive: dual WASAPI channels.");
             vm.AnswerPanelTitle.Should().Be("Technical Explanation");
         }
@@ -220,16 +224,20 @@ public sealed class MainViewModelTests
             dispatcher,
             NullLogger<AiAssistantViewModel>.Instance);
 
-        MainViewModel vm = new(
-            enumerator,
-            capture,
-            settings,
-            sessions,
+        SessionPipeline pipeline = new(
             vad,
             transcriber,
             questionDetector,
             retriever,
             languageModel,
+            settings);
+
+        MainViewModel vm = new(
+            enumerator,
+            capture,
+            settings,
+            sessions,
+            pipeline,
             aiSettings,
             speechOptions,
             modelDownloader,
@@ -244,6 +252,17 @@ public sealed class MainViewModelTests
             NullLogger<MainViewModel>.Instance);
 
         return (vm, capture, settings, consent, sessions, retriever, languageModel, clipboard);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(3);
+        while (!condition() && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(15);
+        }
+
+        condition().Should().BeTrue();
     }
 
     private sealed class ImmediateUiDispatcher : IUiDispatcher

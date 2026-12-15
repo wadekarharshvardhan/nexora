@@ -6,6 +6,7 @@ using Nexora.Ai.DependencyInjection;
 using Nexora.App.Logging;
 using Nexora.App.ViewModels;
 using Nexora.Audio.DependencyInjection;
+using Nexora.Core.Pipeline;
 using Nexora.Data.DependencyInjection;
 using Nexora.Documents.DependencyInjection;
 using Nexora.Retrieval.DependencyInjection;
@@ -67,6 +68,9 @@ public static class AppHostFactory
         builder.Services.AddNexoraDocuments();
         builder.Services.AddNexoraRetrieval();
         builder.Services.AddNexoraAi();
+
+        builder.Services.AddSingleton(new PipelineOptions());
+        builder.Services.AddSingleton<ISessionPipeline, SessionPipeline>();
 
         builder.Services.AddSingleton<IUserErrorNotifier, MessageBoxErrorNotifier>();
         builder.Services.AddSingleton<IUiDispatcher, WpfUiDispatcher>();

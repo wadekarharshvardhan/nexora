@@ -8,14 +8,14 @@ using Nexora.App.Services;
 using Nexora.Audio.Recording;
 using Nexora.Core.Abstractions;
 using Nexora.Core.Models;
+using Nexora.Core.Pipeline;
 using Nexora.Speech.Configuration;
 using Nexora.Speech.Models;
 
 namespace Nexora.App.ViewModels;
 
 /// <summary>
-/// Central MVVM coordinator for live audio capture, VAD/Whisper transcription, question detection,
-/// context retrieval, throttled AI answer streaming, and accessibility/theme controls.
+/// Central MVVM ViewModel consuming <see cref="ISessionPipeline"/> events and coordinating UI state.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -26,11 +26,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly IAudioCapture _audioCapture;
     private readonly ISettingsRepository _settingsRepository;
     private readonly ISessionRepository _sessionRepository;
-    private readonly IVoiceActivityDetector _vad;
-    private readonly ITranscriber _transcriber;
-    private readonly IQuestionDetector _questionDetector;
-    private readonly IContextRetriever _contextRetriever;
-    private readonly ILanguageModel _languageModel;
+    private readonly ISessionPipeline _pipeline;
     private readonly IAiSettingsService _aiSettingsService;
     private readonly SpeechModelOptions _speechModelOptions;
     private readonly ModelDownloadHelper _modelDownloader;
@@ -43,15 +39,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private readonly PcmCaptureBuffer _microphoneBuffer = new();
     private readonly PcmCaptureBuffer _systemAudioBuffer = new();
-    private readonly Channel<SpeechSegment> _speechSegmentQueue;
     private readonly CancellationTokenSource _backgroundCts = new();
     private readonly Task _microphoneReaderTask;
     private readonly Task _systemReaderTask;
-    private readonly Task _transcriptionWorkerTask;
+    private readonly Task _pipelineEventsTask;
 
-    private CancellationTokenSource? _answerGenerationCts;
     private InterviewSession? _activeSession;
-    private RetrievalResult? _lastRetrieval;
 
     [ObservableProperty]
     private AudioDeviceInfo? _selectedMicrophoneDevice;
@@ -171,11 +164,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         IAudioCapture audioCapture,
         ISettingsRepository settingsRepository,
         ISessionRepository sessionRepository,
-        IVoiceActivityDetector vad,
-        ITranscriber transcriber,
-        IQuestionDetector questionDetector,
-        IContextRetriever contextRetriever,
-        ILanguageModel languageModel,
+        ISessionPipeline pipeline,
         IAiSettingsService aiSettingsService,
         SpeechModelOptions speechModelOptions,
         ModelDownloadHelper modelDownloader,
@@ -193,11 +182,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _audioCapture = audioCapture ?? throw new ArgumentNullException(nameof(audioCapture));
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
-        _vad = vad ?? throw new ArgumentNullException(nameof(vad));
-        _transcriber = transcriber ?? throw new ArgumentNullException(nameof(transcriber));
-        _questionDetector = questionDetector ?? throw new ArgumentNullException(nameof(questionDetector));
-        _contextRetriever = contextRetriever ?? throw new ArgumentNullException(nameof(contextRetriever));
-        _languageModel = languageModel ?? throw new ArgumentNullException(nameof(languageModel));
+        _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         _aiSettingsService = aiSettingsService ?? throw new ArgumentNullException(nameof(aiSettingsService));
         _speechModelOptions = speechModelOptions ?? throw new ArgumentNullException(nameof(speechModelOptions));
         _modelDownloader = modelDownloader ?? throw new ArgumentNullException(nameof(modelDownloader));
@@ -211,16 +196,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Assistant = assistant ?? throw new ArgumentNullException(nameof(assistant));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-        _speechSegmentQueue = Channel.CreateBounded<SpeechSegment>(new BoundedChannelOptions(32)
-        {
-            FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true
-        });
-
         _deviceEnumerator.DevicesChanged += OnDevicesChanged;
         _audioCapture.SourceStatusChanged += OnSourceStatusChanged;
-        _vad.SpeechStarted += OnVadSpeechStarted;
-        _vad.SpeechEnded += OnVadSpeechEnded;
 
         RefreshDevices();
         RefreshSpeechModelStatus();
@@ -239,7 +216,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             () => HasSystemAudio = true,
             _backgroundCts.Token));
 
-        _transcriptionWorkerTask = Task.Run(() => ProcessSpeechSegmentsAsync(_backgroundCts.Token));
+        _pipelineEventsTask = Task.Run(() => ConsumePipelineUiEventsAsync(_backgroundCts.Token));
     }
 
     public ProfileViewModel Profile { get; }
@@ -290,6 +267,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         await Profile.LoadProfileCommand.ExecuteAsync(null);
         await Assistant.LoadSettingsCommand.ExecuteAsync(null);
         await RefreshModelStatusAsync(cancellationToken);
+        await _pipeline.StartAsync(cancellationToken);
     }
 
     public async Task RefreshModelStatusAsync(CancellationToken cancellationToken = default)
@@ -397,7 +375,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         HasSystemAudio = false;
         MicrophoneLevel = 0;
         SystemAudioLevel = 0;
-        _vad.Reset();
 
         _activeSession = new InterviewSession(
             Guid.NewGuid(),
@@ -409,7 +386,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             Notes: null);
 
         await _sessionRepository.SaveSessionAsync(_activeSession, cancellationToken);
-
+        await _pipeline.StartAsync(cancellationToken);
         await StartAudioStreamsAsync(cancellationToken);
     }
 
@@ -418,7 +395,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         if (IsCapturing)
         {
-            _vad.Flush();
             await _audioCapture.StopAsync(cancellationToken);
             IsCapturing = false;
             IsPaused = true;
@@ -431,6 +407,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (IsPaused)
         {
+            await _pipeline.StartAsync(cancellationToken);
             await StartAudioStreamsAsync(cancellationToken);
         }
     }
@@ -438,8 +415,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand(CanExecute = nameof(CanStopCapture))]
     private async Task StopCaptureAsync(CancellationToken cancellationToken)
     {
-        _vad.Flush();
         await _audioCapture.StopAsync(cancellationToken);
+        await _pipeline.StopAsync(waitForDrain: true, cancellationToken);
 
         if (_activeSession is not null)
         {
@@ -507,7 +484,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             isFinal: true));
 
         DetectedQuestion = trimmed;
-        await GenerateGroundedAnswerAsync(SelectedAssistantMode, cancellationToken);
+        await _pipeline.SubmitQuestionAsync(trimmed, SelectedAssistantMode, cancellationToken);
     }
 
     [RelayCommand]
@@ -518,17 +495,28 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        DetectedQuestion = item.Text.Trim();
-        await GenerateGroundedAnswerAsync(SelectedAssistantMode, cancellationToken);
+        string trimmed = item.Text.Trim();
+        DetectedQuestion = trimmed;
+        await _pipeline.SubmitQuestionAsync(trimmed, SelectedAssistantMode, cancellationToken);
     }
 
     [RelayCommand(CanExecute = nameof(CanRegenerateOrExplain))]
-    private async Task RegenerateAnswerAsync(CancellationToken cancellationToken) =>
-        await GenerateGroundedAnswerAsync(SelectedAssistantMode, cancellationToken);
+    private async Task RegenerateAnswerAsync(CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(DetectedQuestion))
+        {
+            await _pipeline.SubmitQuestionAsync(DetectedQuestion, SelectedAssistantMode, cancellationToken);
+        }
+    }
 
     [RelayCommand(CanExecute = nameof(CanRegenerateOrExplain))]
-    private async Task ExplainTechnicallyAsync(CancellationToken cancellationToken) =>
-        await GenerateGroundedAnswerAsync(AssistantMode.TechnicalExplanation, cancellationToken);
+    private async Task ExplainTechnicallyAsync(CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(DetectedQuestion))
+        {
+            await _pipeline.SubmitQuestionAsync(DetectedQuestion, AssistantMode.TechnicalExplanation, cancellationToken);
+        }
+    }
 
     [RelayCommand(CanExecute = nameof(CanCopyAnswer))]
     private void CopyAnswer()
@@ -611,120 +599,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void SaveSystemWav() =>
         SaveBufferToWav(_systemAudioBuffer, "nexora-system-test.wav", "System Audio");
 
-    internal async Task GenerateGroundedAnswerAsync(AssistantMode mode, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(DetectedQuestion))
-        {
-            return;
-        }
-
-        if (_answerGenerationCts is not null)
-        {
-            await _answerGenerationCts.CancelAsync();
-            _answerGenerationCts.Dispose();
-        }
-
-        _answerGenerationCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        CancellationToken generationToken = _answerGenerationCts.Token;
-
-        ActionableErrorMessage = null;
-        IsGeneratingAnswer = true;
-        StreamedAnswer = string.Empty;
-        AnswerCitations.Clear();
-        AnswerPanelTitle = mode switch
-        {
-            AssistantMode.Analyze => "Question Analysis",
-            AssistantMode.TechnicalExplanation => "Technical Explanation",
-            _ => "Suggested Answer"
-        };
-
-        try
-        {
-            AiStatus = "AI: Retrieving context...";
-            RetrievalResult retrieval = await _contextRetriever.RetrieveAsync(DetectedQuestion, topK: 5, generationToken);
-            _lastRetrieval = retrieval;
-
-            DetectedCategoryLabel = $"{retrieval.Classification.Category} ({retrieval.Classification.Confidence:P0})";
-            HasMissingEvidenceWarning = retrieval.Chunks.Count == 0 || retrieval.Chunks[0].Confidence < 0.30;
-
-            EvidenceChunks.Clear();
-            foreach (RetrievedContextChunk chunk in retrieval.Chunks)
-            {
-                EvidenceChunks.Add(chunk);
-            }
-
-            foreach (string citation in retrieval.Chunks.Select(c => c.SourceLabel).Distinct(StringComparer.Ordinal))
-            {
-                AnswerCitations.Add(citation);
-            }
-
-            FollowUpQuestions.Clear();
-            foreach (string followUp in FollowUpQuestionGenerator.Generate(retrieval.Classification, retrieval.Chunks))
-            {
-                FollowUpQuestions.Add(followUp);
-            }
-
-            CandidateProfile? profile = await _settingsRepository.GetProfileAsync(generationToken);
-            LanguageModelRequest request = new(
-                DetectedQuestion,
-                retrieval.Classification,
-                retrieval.Chunks,
-                profile,
-                mode);
-
-            AiProviderSettings aiSettings = await _aiSettingsService.GetSettingsAsync(generationToken);
-            AiStatus = aiSettings.ActiveProvider == LlmProviderKind.Groq
-                ? "AI: Streaming (Groq)..."
-                : "AI: Streaming (Ollama)...";
-
-            // Throttle token UI updates (~60 ms) so fast streaming never saturates WPF layout.
-            StringBuilder buffer = new();
-            DateTimeOffset lastUiFlush = DateTimeOffset.MinValue;
-
-            await foreach (string token in _languageModel.StreamAnswerAsync(request, generationToken).ConfigureAwait(false))
-            {
-                buffer.Append(token);
-                DateTimeOffset now = DateTimeOffset.UtcNow;
-                if (now - lastUiFlush >= StreamThrottleInterval)
-                {
-                    lastUiFlush = now;
-                    string snapshot = buffer.ToString();
-                    _uiDispatcher.Invoke(() => StreamedAnswer = snapshot);
-                }
-            }
-
-            string finalAnswer = buffer.ToString().Trim();
-            _uiDispatcher.Invoke(() =>
-            {
-                StreamedAnswer = finalAnswer;
-                AiStatus = aiSettings.ActiveProvider == LlmProviderKind.Groq ? "AI: Groq Ready" : "AI: Ollama (Local)";
-                StatusMessage = "Grounded answer ready.";
-            });
-        }
-        catch (OperationCanceledException)
-        {
-            // Superseded by newer question or cancellation.
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
-        {
-            LogGenerationFailed(_logger, ex);
-            _uiDispatcher.Invoke(() =>
-            {
-                ActionableErrorMessage = ex.Message;
-                AiStatus = "AI: Action needed";
-            });
-        }
-        finally
-        {
-            _uiDispatcher.Invoke(() =>
-            {
-                IsGeneratingAnswer = false;
-                RegenerateAnswerCommand.NotifyCanExecuteChanged();
-                ExplainTechnicallyCommand.NotifyCanExecuteChanged();
-            });
-        }
-    }
-
     private void SaveBufferToWav(PcmCaptureBuffer buffer, string defaultFileName, string label)
     {
         IReadOnlyList<byte[]> chunks = buffer.Snapshot();
@@ -761,7 +635,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 }
 
                 buffer.Append(frame.Pcm16Bytes.Span);
-                _vad.ProcessAudio(frame.Source, frame.Pcm16Bytes.Span, frame.CapturedAtUtc);
+                _pipeline.EnqueueAudioFrame(frame);
 
                 double meterPercent = ScaleRmsToMeterPercent(frame.RmsLevel);
                 _uiDispatcher.Invoke(() =>
@@ -780,66 +654,150 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private async Task ProcessSpeechSegmentsAsync(CancellationToken cancellationToken)
+    private async Task ConsumePipelineUiEventsAsync(CancellationToken cancellationToken)
     {
+        StringBuilder streamBuffer = new();
+        DateTimeOffset lastTokenFlush = DateTimeOffset.MinValue;
+
         try
         {
-            await foreach (SpeechSegment segment in _speechSegmentQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (PipelineUiEvent uiEvent in _pipeline.UiEvents.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (!_transcriber.IsModelConfigured)
+                switch (uiEvent)
                 {
-                    continue;
+                    case VadActivityUiEvent vadEvent:
+                        _uiDispatcher.Invoke(() =>
+                        {
+                            string src = vadEvent.Source == AudioSourceKind.Microphone ? "Mic" : "System";
+                            VadStatus = vadEvent.IsSpeechActive
+                                ? $"VAD: Speech ({src})"
+                                : (IsCapturing ? "VAD: Listening" : "VAD: Ready");
+                        });
+                        break;
+
+                    case TranscriptUiEvent transcriptEvent:
+                        _uiDispatcher.Invoke(() => UpsertTranscriptItem(transcriptEvent.Update));
+                        if (transcriptEvent.Update.IsFinal
+                            && !string.IsNullOrWhiteSpace(transcriptEvent.Update.Text)
+                            && _activeSession is not null)
+                        {
+                            TranscriptSegment dbSegment = new(
+                                transcriptEvent.Update.SegmentId,
+                                _activeSession.Id,
+                                transcriptEvent.Update.Source,
+                                SpeakerAttribution.Uncertain,
+                                transcriptEvent.Update.Text,
+                                (long)transcriptEvent.Update.StartOffset.TotalMilliseconds,
+                                (long)transcriptEvent.Update.EndOffset.TotalMilliseconds,
+                                transcriptEvent.Update.TimestampUtc);
+
+                            await _sessionRepository.AddTranscriptSegmentAsync(dbSegment, cancellationToken).ConfigureAwait(false);
+                        }
+                        break;
+
+                    case QuestionDetectedUiEvent questionEvent:
+                        _uiDispatcher.Invoke(() => DetectedQuestion = questionEvent.QuestionText);
+                        break;
+
+                    case RetrievalCompletedUiEvent retrievalEvent:
+                        _uiDispatcher.Invoke(() => ApplyRetrievalToUi(retrievalEvent.Retrieval));
+                        break;
+
+                    case AnswerStreamStartedUiEvent startedEvent:
+                        streamBuffer.Clear();
+                        lastTokenFlush = DateTimeOffset.MinValue;
+                        _uiDispatcher.Invoke(() =>
+                        {
+                            ActionableErrorMessage = null;
+                            IsGeneratingAnswer = true;
+                            StreamedAnswer = string.Empty;
+                            AnswerPanelTitle = startedEvent.Mode switch
+                            {
+                                AssistantMode.Analyze => "Question Analysis",
+                                AssistantMode.TechnicalExplanation => "Technical Explanation",
+                                _ => "Suggested Answer"
+                            };
+                        });
+                        break;
+
+                    case AnswerTokenUiEvent tokenEvent:
+                        streamBuffer.Append(tokenEvent.Token);
+                        DateTimeOffset now = DateTimeOffset.UtcNow;
+                        if (now - lastTokenFlush >= StreamThrottleInterval)
+                        {
+                            lastTokenFlush = now;
+                            string snapshot = streamBuffer.ToString();
+                            _uiDispatcher.Invoke(() => StreamedAnswer = snapshot);
+                        }
+                        break;
+
+                    case AnswerCompletedUiEvent completedEvent:
+                        streamBuffer.Clear();
+                        _uiDispatcher.Invoke(() =>
+                        {
+                            StreamedAnswer = completedEvent.FullText;
+                            IsGeneratingAnswer = false;
+                            StatusMessage = "Grounded answer ready.";
+                            RegenerateAnswerCommand.NotifyCanExecuteChanged();
+                            ExplainTechnicallyCommand.NotifyCanExecuteChanged();
+                        });
+                        break;
+
+                    case PipelineStageStatusUiEvent statusEvent:
+                        _uiDispatcher.Invoke(() =>
+                        {
+                            if (statusEvent.Stage == "STT")
+                            {
+                                TranscriptionStatus = statusEvent.Status;
+                            }
+                            else if (statusEvent.Stage == "AI")
+                            {
+                                AiStatus = statusEvent.Status;
+                            }
+                        });
+                        break;
+
+                    case PipelineErrorUiEvent errorEvent:
+                        _uiDispatcher.Invoke(() =>
+                        {
+                            ActionableErrorMessage = errorEvent.Message;
+                            IsGeneratingAnswer = false;
+                            if (errorEvent.Stage == "AI")
+                            {
+                                AiStatus = "AI: Action needed";
+                            }
+                        });
+                        break;
                 }
-
-                _uiDispatcher.Invoke(() => TranscriptionStatus = "STT: Transcribing...");
-
-                TranscriptUpdate? finalUpdate = null;
-                await foreach (TranscriptUpdate update in _transcriber.TranscribeSegmentAsync(segment, cancellationToken).ConfigureAwait(false))
-                {
-                    if (update.IsFinal)
-                    {
-                        finalUpdate = update;
-                    }
-
-                    _uiDispatcher.Invoke(() => UpsertTranscriptItem(update));
-                }
-
-                if (finalUpdate is not null && !string.IsNullOrWhiteSpace(finalUpdate.Text))
-                {
-                    if (_activeSession is not null)
-                    {
-                        TranscriptSegment dbSegment = new(
-                            finalUpdate.SegmentId,
-                            _activeSession.Id,
-                            finalUpdate.Source,
-                            SpeakerAttribution.Uncertain,
-                            finalUpdate.Text,
-                            (long)finalUpdate.StartOffset.TotalMilliseconds,
-                            (long)finalUpdate.EndOffset.TotalMilliseconds,
-                            finalUpdate.TimestampUtc);
-
-                        await _sessionRepository.AddTranscriptSegmentAsync(dbSegment, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    QuestionDetectionResult detection = _questionDetector.Detect(finalUpdate.Text);
-                    if (detection.IsQuestion)
-                    {
-                        _uiDispatcher.Invoke(() => DetectedQuestion = detection.QuestionText);
-                        await GenerateGroundedAnswerAsync(SelectedAssistantMode, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-
-                _uiDispatcher.Invoke(() => TranscriptionStatus = "STT: Ready");
             }
         }
         catch (OperationCanceledException)
         {
             // Expected during shutdown.
         }
-        catch (Exception ex)
+    }
+
+    private void ApplyRetrievalToUi(RetrievalResult retrieval)
+    {
+        DetectedCategoryLabel = $"{retrieval.Classification.Category} ({retrieval.Classification.Confidence:P0})";
+        HasMissingEvidenceWarning = retrieval.Chunks.Count == 0 || retrieval.Chunks[0].Confidence < 0.30;
+
+        EvidenceChunks.Clear();
+        foreach (RetrievedContextChunk chunk in retrieval.Chunks)
         {
-            LogTranscriptionFailed(_logger, ex);
-            _uiDispatcher.Invoke(() => ActionableErrorMessage = $"Transcription error: {ex.Message}");
+            EvidenceChunks.Add(chunk);
+        }
+
+        AnswerCitations.Clear();
+        foreach (string citation in retrieval.Chunks.Select(c => c.SourceLabel).Distinct(StringComparer.Ordinal))
+        {
+            AnswerCitations.Add(citation);
+        }
+
+        FollowUpQuestions.Clear();
+        foreach (string followUp in FollowUpQuestionGenerator.Generate(retrieval.Classification, retrieval.Chunks))
+        {
+            FollowUpQuestions.Add(followUp);
         }
     }
 
@@ -859,32 +817,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             update.Text,
             update.IsFinal,
             update.Diarization));
-    }
-
-    private void OnVadSpeechStarted(object? sender, SpeechStartedEventArgs e)
-    {
-        _uiDispatcher.Invoke(() =>
-        {
-            VadStatus = $"VAD: Speech ({(e.Source == AudioSourceKind.Microphone ? "Mic" : "System")})";
-            if (_transcriber.IsModelConfigured)
-            {
-                UpsertTranscriptItem(new TranscriptUpdate(
-                    e.SegmentId,
-                    e.Source,
-                    "Listening...",
-                    IsFinal: false,
-                    e.StartOffset,
-                    e.StartOffset,
-                    e.TimestampUtc,
-                    new SpeakerDiarizationHint(null, null)));
-            }
-        });
-    }
-
-    private void OnVadSpeechEnded(object? sender, SpeechEndedEventArgs e)
-    {
-        _uiDispatcher.Invoke(() => VadStatus = IsCapturing ? "VAD: Listening" : "VAD: Ready");
-        _speechSegmentQueue.Writer.TryWrite(e.Segment);
     }
 
     internal static double ScaleRmsToMeterPercent(double rms)
@@ -931,26 +863,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to start audio capture.")]
     private static partial void LogStartCaptureFailed(ILogger logger, Exception exception);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Background speech transcription worker failed.")]
-    private static partial void LogTranscriptionFailed(ILogger logger, Exception exception);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Answer generation failed.")]
-    private static partial void LogGenerationFailed(ILogger logger, Exception exception);
-
     public async ValueTask DisposeAsync()
     {
         _deviceEnumerator.DevicesChanged -= OnDevicesChanged;
         _audioCapture.SourceStatusChanged -= OnSourceStatusChanged;
-        _vad.SpeechStarted -= OnVadSpeechStarted;
-        _vad.SpeechEnded -= OnVadSpeechEnded;
 
-        _speechSegmentQueue.Writer.TryComplete();
-        _answerGenerationCts?.Cancel();
-        _answerGenerationCts?.Dispose();
-
+        await _pipeline.DisposeAsync().ConfigureAwait(false);
         await _backgroundCts.CancelAsync().ConfigureAwait(false);
         await Task.WhenAny(
-            Task.WhenAll(_microphoneReaderTask, _systemReaderTask, _transcriptionWorkerTask),
+            Task.WhenAll(_microphoneReaderTask, _systemReaderTask, _pipelineEventsTask),
             Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false);
         _backgroundCts.Dispose();
     }
