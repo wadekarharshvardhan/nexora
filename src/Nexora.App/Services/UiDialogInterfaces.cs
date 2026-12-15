@@ -23,3 +23,11 @@ public interface IFileSaveDialogService
 {
     string? PickWavSavePath(string defaultFileName);
 }
+
+/// <summary>
+/// Prompts the user to pick a local PDF file to import.
+/// </summary>
+public interface IFileOpenDialogService
+{
+    string? PickPdfOpenPath(string title);
+}

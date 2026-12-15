@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nexora.App.Services;
+using Nexora.App.ViewModels;
 
 namespace Nexora.App;
 
@@ -34,6 +35,9 @@ public partial class App : Application
 
             ILogger<App> logger = _host.Services.GetRequiredService<ILogger<App>>();
             LogAppStarted(logger);
+
+            ProfileViewModel profileViewModel = _host.Services.GetRequiredService<ProfileViewModel>();
+            await profileViewModel.LoadProfileCommand.ExecuteAsync(null);
 
             MainWindow mainWindow = _host.Services.GetRequiredService<MainWindow>();
             MainWindow = mainWindow;

@@ -80,6 +80,12 @@ public sealed class MainViewModelTests
         IFileSaveDialogService fileSave = Substitute.For<IFileSaveDialogService>();
         IUiDispatcher dispatcher = new ImmediateUiDispatcher();
 
+        ProfileViewModel profileVm = new(
+            Substitute.For<IDocumentImportService>(),
+            settings,
+            Substitute.For<IFileOpenDialogService>(),
+            NullLogger<ProfileViewModel>.Instance);
+
         MainViewModel vm = new(
             enumerator,
             capture,
@@ -87,6 +93,7 @@ public sealed class MainViewModelTests
             consent,
             fileSave,
             dispatcher,
+            profileVm,
             NullLogger<MainViewModel>.Instance);
 
         return (vm, capture, settings, consent);

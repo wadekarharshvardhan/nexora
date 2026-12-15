@@ -69,3 +69,21 @@ public sealed class WpfFileSaveDialogService : IFileSaveDialogService
         return dialog.ShowDialog() == true ? dialog.FileName : null;
     }
 }
+
+/// <summary>
+/// Opens a standard Windows Open File dialog filtered to PDF files.
+/// </summary>
+public sealed class WpfFileOpenDialogService : IFileOpenDialogService
+{
+    public string? PickPdfOpenPath(string title)
+    {
+        OpenFileDialog dialog = new()
+        {
+            Title = title,
+            DefaultExt = ".pdf",
+            Filter = "PDF documents (*.pdf)|*.pdf"
+        };
+
+        return dialog.ShowDialog() == true ? dialog.FileName : null;
+    }
+}

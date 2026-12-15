@@ -6,6 +6,7 @@ using Nexora.App.Logging;
 using Nexora.App.ViewModels;
 using Nexora.Audio.DependencyInjection;
 using Nexora.Data.DependencyInjection;
+using Nexora.Documents.DependencyInjection;
 using Serilog;
 using Serilog.Events;
 
@@ -59,12 +60,15 @@ public static class AppHostFactory
         });
 
         builder.Services.AddNexoraAudio();
+        builder.Services.AddNexoraDocuments();
 
         builder.Services.AddSingleton<IUserErrorNotifier, MessageBoxErrorNotifier>();
         builder.Services.AddSingleton<IUiDispatcher, WpfUiDispatcher>();
         builder.Services.AddSingleton<IConsentDialogService, WpfConsentDialogService>();
         builder.Services.AddSingleton<IFileSaveDialogService, WpfFileSaveDialogService>();
+        builder.Services.AddSingleton<IFileOpenDialogService, WpfFileOpenDialogService>();
         builder.Services.AddSingleton<GlobalExceptionHandler>();
+        builder.Services.AddSingleton<ProfileViewModel>();
         builder.Services.AddSingleton<MainViewModel>();
         builder.Services.AddSingleton<MainWindow>();
 

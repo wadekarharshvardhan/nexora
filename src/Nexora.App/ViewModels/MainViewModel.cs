@@ -74,6 +74,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         IConsentDialogService consentDialogService,
         IFileSaveDialogService fileSaveDialogService,
         IUiDispatcher uiDispatcher,
+        ProfileViewModel profile,
         ILogger<MainViewModel> logger)
     {
         _deviceEnumerator = deviceEnumerator ?? throw new ArgumentNullException(nameof(deviceEnumerator));
@@ -82,6 +83,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _consentDialogService = consentDialogService ?? throw new ArgumentNullException(nameof(consentDialogService));
         _fileSaveDialogService = fileSaveDialogService ?? throw new ArgumentNullException(nameof(fileSaveDialogService));
         _uiDispatcher = uiDispatcher ?? throw new ArgumentNullException(nameof(uiDispatcher));
+        Profile = profile ?? throw new ArgumentNullException(nameof(profile));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _deviceEnumerator.DevicesChanged += OnDevicesChanged;
@@ -104,6 +106,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _readerCts.Token));
     }
 
+    public ProfileViewModel Profile { get; }
     public ObservableCollection<AudioDeviceInfo> MicrophoneDevices { get; } = [];
     public ObservableCollection<AudioDeviceInfo> SystemDevices { get; } = [];
 
