@@ -150,18 +150,91 @@ public sealed class AiProviderTests
     }
 
     [Fact]
-    public void GroundedPromptBuilder_ShouldEnforceStrictGroundingAndDetectMissingEvidence()
+    public void GroundedPromptBuilder_ShouldPreventHallucinationsAndOmitProfileData()
     {
-        LanguageModelRequest emptyEvidenceRequest = new(
-            "Tell me about your Kubernetes clusters.",
-            new QuestionClassification(QuestionCategory.Technical, 0.7, ["kubernetes"]),
-            []);
+        CandidateProfile fakeProfile = new(
+            "Jane Doe",
+            "Staff Engineer",
+            "Acme Corp",
+            "Should never appear",
+            DateTimeOffset.UtcNow);
 
-        (string systemPrompt, string userPrompt) = GroundedPromptBuilder.Build(emptyEvidenceRequest);
+        LanguageModelRequest request = new(
+            "What is statelessness in HTTP?",
+            new QuestionClassification(QuestionCategory.Technical, 0.7, ["http"]),
+            [],
+            fakeProfile);
+
+        (string systemPrompt, string userPrompt) = GroundedPromptBuilder.Build(request);
 
         systemPrompt.Should().Contain("NEVER invent");
-        userPrompt.Should().Contain("No matching evidence");
-        GroundedPromptBuilder.DetectMissingInformation("Kubernetes is not mentioned.", []).Should().BeTrue();
+        userPrompt.Should().NotContain("Jane Doe");
+        userPrompt.Should().NotContain("Acme Corp");
+        userPrompt.Should().Contain("What is statelessness in HTTP?");
+    }
+
+    [Fact]
+    public async Task OllamaChatLanguageModel_ForQwen3Model_ShouldDisableThinkingAndStreamAnswer()
+    {
+        IAiSettingsService settings = Substitute.For<IAiSettingsService>();
+        settings.GetSettingsAsync(Arg.Any<CancellationToken>())
+            .Returns(new AiProviderSettings(ActiveProvider: LlmProviderKind.Ollama, OllamaModel: "qwen3.5:4b"));
+
+        string? capturedBody = null;
+        const string streamBody =
+            """{"message":{"role":"assistant","content":"<!DOCTYPE html> "},"done":false}""" + "\n" +
+            """{"message":{"role":"assistant","content":"declares HTML5."},"done":true}""" + "\n";
+
+        using HttpClient httpClient = new(new AsyncStubHttpMessageHandler(async (req, ct) =>
+        {
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(streamBody, Encoding.UTF8, "application/x-ndjson")
+            };
+        }));
+
+        using OllamaChatLanguageModel ollama = new(settings, NullLogger<OllamaChatLanguageModel>.Instance, httpClient);
+        LanguageModelResponse response = await ollama.GenerateAnswerAsync(CreateSampleRequest());
+
+        capturedBody.Should().Contain("\"think\":false");
+        capturedBody.Should().Contain("\"num_predict\":512");
+        response.AnswerText.Should().Be("<!DOCTYPE html> declares HTML5.");
+    }
+
+    [Fact]
+    public async Task OllamaChatLanguageModel_WhenHttpClientTimesOut_ShouldThrowTimeoutException()
+    {
+        IAiSettingsService settings = Substitute.For<IAiSettingsService>();
+        settings.GetSettingsAsync(Arg.Any<CancellationToken>())
+            .Returns(new AiProviderSettings(ActiveProvider: LlmProviderKind.Ollama, OllamaModel: "qwen3.5:4b"));
+
+        using HttpClient httpClient = new(new AsyncStubHttpMessageHandler(async (_, ct) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }))
+        {
+            Timeout = TimeSpan.FromMilliseconds(50)
+        };
+
+        using OllamaChatLanguageModel ollama = new(settings, NullLogger<OllamaChatLanguageModel>.Instance, httpClient);
+        Func<Task> act = async () => await ollama.GenerateAnswerAsync(CreateSampleRequest());
+
+        await act.Should().ThrowAsync<TimeoutException>().WithMessage("*timed out*");
+    }
+
+    private sealed class AsyncStubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+        public AsyncStubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
+        {
+            _responder = responder;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            _responder(request, cancellationToken);
     }
 
     private static LanguageModelRequest CreateSampleRequest() =>

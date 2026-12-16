@@ -104,6 +104,12 @@ public sealed partial class OllamaEmbeddingProvider : IEmbeddingProvider, IDispo
 
         if (!response.IsSuccessStatusCode)
         {
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                // Embedding model isn't pulled locally; skip vector calls briefly so FTS5 responds immediately.
+                _offlineCooldownUntilUtc = DateTimeOffset.UtcNow.AddSeconds(60);
+            }
+
             LogOllamaUnexpectedStatus(_logger, (int)response.StatusCode);
             return null;
         }

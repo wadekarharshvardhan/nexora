@@ -238,6 +238,31 @@ public sealed class RetrievalTests : IDisposable
         result.Chunks[0].Confidence.Should().BeGreaterThan(0.50);
     }
 
+    [Fact]
+    public async Task OllamaEmbeddingProvider_WhenEndpointReturns404_ShouldEnterCooldownAndSkipRepeatedCalls()
+    {
+        int calls = 0;
+        using HttpClient httpClient = new(new StubHttpMessageHandler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }))
+        {
+            BaseAddress = new Uri("http://localhost:11434")
+        };
+
+        using OllamaEmbeddingProvider provider = new(
+            new RetrievalOptions(),
+            NullLogger<OllamaEmbeddingProvider>.Instance,
+            httpClient);
+
+        (await provider.EmbedAsync("chunk one")).Should().BeNull();
+        (await provider.EmbedAsync("chunk two")).Should().BeNull();
+
+        // First call probes /api/embed then /api/embeddings (2 HTTP calls); second call skips via 404 cooldown.
+        calls.Should().Be(2);
+    }
+
     private async Task<(DocumentRepository DocRepo, SqliteConnectionFactory Factory, CacheRepository CacheRepo)> CreateSqliteStoresAsync(string dbFileName)
     {
         NexoraDataOptions dataOptions = new()

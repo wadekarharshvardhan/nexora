@@ -11,13 +11,11 @@ namespace Nexora.App.ViewModels;
 
 /// <summary>
 /// Manages local Ollama vs direct Groq API settings (with DPAPI key storage and explicit opt-in)
-/// and streams strictly grounded answers from retrieved profile evidence.
+/// and streams answers directly from the active language model.
 /// </summary>
 public sealed partial class AiAssistantViewModel : ObservableObject
 {
     private readonly IAiSettingsService _aiSettingsService;
-    private readonly IContextRetriever _retriever;
-    private readonly ISettingsRepository _settingsRepository;
     private readonly ILanguageModel _languageModel;
     private readonly IUiDispatcher _uiDispatcher;
     private readonly ILogger<AiAssistantViewModel> _logger;
@@ -31,7 +29,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     private string _ollamaBaseUrl = "http://localhost:11434";
 
     [ObservableProperty]
-    private string _ollamaModel = "llama3.2";
+    private string _ollamaModel = "qwen3.5:4b";
 
     [ObservableProperty]
     private string _groqModel = "llama-3.3-70b-versatile";
@@ -65,15 +63,11 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     public AiAssistantViewModel(
         IAiSettingsService aiSettingsService,
-        IContextRetriever retriever,
-        ISettingsRepository settingsRepository,
         ILanguageModel languageModel,
         IUiDispatcher uiDispatcher,
         ILogger<AiAssistantViewModel> logger)
     {
         _aiSettingsService = aiSettingsService ?? throw new ArgumentNullException(nameof(aiSettingsService));
-        _retriever = retriever ?? throw new ArgumentNullException(nameof(retriever));
-        _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _languageModel = languageModel ?? throw new ArgumentNullException(nameof(languageModel));
         _uiDispatcher = uiDispatcher ?? throw new ArgumentNullException(nameof(uiDispatcher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -138,14 +132,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            AiProviderSettings updated = new(
-                SelectedProvider,
-                string.IsNullOrWhiteSpace(OllamaBaseUrl) ? "http://localhost:11434" : OllamaBaseUrl.Trim(),
-                string.IsNullOrWhiteSpace(OllamaModel) ? "llama3.2" : OllamaModel.Trim(),
-                "https://api.groq.com/openai/v1",
-                string.IsNullOrWhiteSpace(GroqModel) ? "llama-3.3-70b-versatile" : GroqModel.Trim(),
-                AllowCloudInference);
-
+            AiProviderSettings updated = BuildProviderSettings();
             await _aiSettingsService.SaveSettingsAsync(updated, cancellationToken);
 
             if (!string.IsNullOrWhiteSpace(GroqApiKeyInput))
@@ -203,23 +190,14 @@ public sealed partial class AiAssistantViewModel : ObservableObject
             // Persist unsaved edits on provider/model/key before calling the model.
             await SaveSettingsCoreWithoutBusyAsync(cancellationToken);
 
-            RetrievalResult retrieval = await _retriever.RetrieveAsync(QuestionText, topK: 5, cancellationToken);
-            CandidateProfile? profile = await _settingsRepository.GetProfileAsync(cancellationToken);
-
-            foreach (string source in retrieval.Chunks.Select(c => c.SourceLabel).Distinct(StringComparer.Ordinal))
-            {
-                CitedSources.Add(source);
-            }
-
-            EvidenceSummary = retrieval.Chunks.Count == 0
-                ? $"Category: {retrieval.Classification.Category} | No matching profile evidence found."
-                : $"Category: {retrieval.Classification.Category} | {retrieval.Chunks.Count} evidence chunks (top confidence {retrieval.Chunks[0].Confidence:P0})";
+            QuestionClassification classification = new(QuestionCategory.Technical, 1.0, []);
+            EvidenceSummary = "Direct Q&A mode (no profile or PDF context used).";
 
             LanguageModelRequest request = new(
                 QuestionText,
-                retrieval.Classification,
-                retrieval.Chunks,
-                profile);
+                classification,
+                [],
+                Profile: null);
 
             StringBuilder buffer = new();
             await foreach (string token in _languageModel.StreamAnswerAsync(request, cancellationToken).ConfigureAwait(false))
@@ -232,8 +210,8 @@ public sealed partial class AiAssistantViewModel : ObservableObject
             _uiDispatcher.Invoke(() =>
             {
                 StatusMessage = SelectedProvider == LlmProviderKind.Groq
-                    ? $"Generated grounded answer via Groq ({GroqModel})."
-                    : $"Generated grounded answer via local Ollama ({OllamaModel}).";
+                    ? $"Generated answer via Groq ({GroqModel})."
+                    : $"Generated answer via local Ollama ({OllamaModel}).";
             });
         }
         catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
@@ -249,14 +227,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     private async Task SaveSettingsCoreWithoutBusyAsync(CancellationToken cancellationToken)
     {
-        AiProviderSettings updated = new(
-            SelectedProvider,
-            string.IsNullOrWhiteSpace(OllamaBaseUrl) ? "http://localhost:11434" : OllamaBaseUrl.Trim(),
-            string.IsNullOrWhiteSpace(OllamaModel) ? "llama3.2" : OllamaModel.Trim(),
-            "https://api.groq.com/openai/v1",
-            string.IsNullOrWhiteSpace(GroqModel) ? "llama-3.3-70b-versatile" : GroqModel.Trim(),
-            AllowCloudInference);
-
+        AiProviderSettings updated = BuildProviderSettings();
         await _aiSettingsService.SaveSettingsAsync(updated, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(GroqApiKeyInput))
@@ -266,6 +237,15 @@ public sealed partial class AiAssistantViewModel : ObservableObject
             HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
         }
     }
+
+    private AiProviderSettings BuildProviderSettings() =>
+        new(
+            SelectedProvider,
+            string.IsNullOrWhiteSpace(OllamaBaseUrl) ? "http://localhost:11434" : OllamaBaseUrl.Trim(),
+            string.IsNullOrWhiteSpace(OllamaModel) ? "qwen3.5:4b" : OllamaModel.Trim(),
+            "https://api.groq.com/openai/v1",
+            string.IsNullOrWhiteSpace(GroqModel) ? "llama-3.3-70b-versatile" : GroqModel.Trim(),
+            AllowCloudInference);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Language model generation failed for provider {Provider}.")]
     private static partial void LogGenerationFailed(ILogger logger, LlmProviderKind provider, Exception exception);

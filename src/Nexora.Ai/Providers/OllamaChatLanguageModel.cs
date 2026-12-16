@@ -31,7 +31,7 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
         _settingsService = settingsService ?? throw new ArgumentNullException(nameof(settingsService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _ownsHttpClient = httpClient is null;
-        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
     }
 
     /// <inheritdoc />
@@ -52,7 +52,9 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
             [
                 new OllamaMessage("system", systemPrompt),
                 new OllamaMessage("user", userPrompt)
-            ]);
+            ],
+            Think: ShouldDisableThinking(settings.OllamaModel) ? false : null,
+            Options: new OllamaChatOptions(NumPredict: 512));
 
         using HttpResponseMessage response = await SendWithRetryAsync(endpoint, payload, settings.OllamaBaseUrl, cancellationToken).ConfigureAwait(false);
         await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -60,7 +62,7 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
 
         while (!cancellationToken.IsCancellationRequested)
         {
-            string? line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            string? line = await ReadLineWithTimeoutAsync(reader, settings.OllamaModel, settings.OllamaBaseUrl, cancellationToken).ConfigureAwait(false);
             if (line is null)
             {
                 break;
@@ -147,7 +149,40 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
                 $"Could not reach local Ollama at {baseUrl}. Start Ollama or switch to Groq (direct cloud API) in AI Settings.",
                 ex);
         }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // HttpClient throws TaskCanceledException on timeout; surface TimeoutException so the pipeline reports it.
+            LogOllamaUnreachable(_logger, "Request timed out waiting for Ollama.");
+            throw new TimeoutException(
+                $"Local Ollama at {baseUrl} timed out waiting for '{payload.Model}'. Ensure Ollama is responsive or switch to Groq in Setup.",
+                ex);
+        }
     }
+
+    private async Task<string?> ReadLineWithTimeoutAsync(
+        StreamReader reader,
+        string model,
+        string baseUrl,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogOllamaUnreachable(_logger, "Stream read timed out waiting for Ollama.");
+            throw new TimeoutException(
+                $"Local Ollama at {baseUrl} timed out while streaming '{model}'.",
+                ex);
+        }
+    }
+
+    private static bool ShouldDisableThinking(string modelName) =>
+        modelName.Contains("qwen3", StringComparison.OrdinalIgnoreCase)
+        || modelName.Contains("deepseek-r1", StringComparison.OrdinalIgnoreCase)
+        || modelName.Contains("qwq", StringComparison.OrdinalIgnoreCase)
+        || modelName.Contains("gpt-oss", StringComparison.OrdinalIgnoreCase);
 
     private static string EnsureTrailingSlash(string url) =>
         url.EndsWith('/') ? url : $"{url}/";
@@ -170,10 +205,15 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
         [property: JsonPropertyName("role")] string Role,
         [property: JsonPropertyName("content")] string Content);
 
+    private sealed record OllamaChatOptions(
+        [property: JsonPropertyName("num_predict")] int NumPredict);
+
     private sealed record OllamaChatRequest(
         [property: JsonPropertyName("model")] string Model,
         [property: JsonPropertyName("stream")] bool Stream,
-        [property: JsonPropertyName("messages")] IReadOnlyList<OllamaMessage> Messages);
+        [property: JsonPropertyName("messages")] IReadOnlyList<OllamaMessage> Messages,
+        [property: JsonPropertyName("think"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Think = null,
+        [property: JsonPropertyName("options"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OllamaChatOptions? Options = null);
 
     private sealed record OllamaChatStreamChunk(
         [property: JsonPropertyName("message")] OllamaMessage? Message,

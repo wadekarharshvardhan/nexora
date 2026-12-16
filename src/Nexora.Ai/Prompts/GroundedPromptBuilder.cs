@@ -1,11 +1,10 @@
-using System.Globalization;
 using System.Text;
 using Nexora.Core.Models;
 
 namespace Nexora.Ai.Prompts;
 
 /// <summary>
-/// Builds strictly grounded prompts from retrieved candidate evidence and detects missing-info disclaimers.
+/// Builds concise, direct prompts focused strictly on the user's question without inventing personal details.
 /// </summary>
 public static class GroundedPromptBuilder
 {
@@ -13,96 +12,31 @@ public static class GroundedPromptBuilder
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        string categoryGuidance = request.Classification.Category switch
-        {
-            QuestionCategory.Behavioural =>
-                "Structure the answer using STAR (Situation, Task, Action, Result) grounded strictly in the candidate's real experience.",
-            QuestionCategory.ProjectDeepDive =>
-                "Focus on the architecture, concrete technical decisions, and challenges explicitly described in the candidate's project evidence.",
-            QuestionCategory.SystemDesign =>
-                "Provide a clear, structured system design tied to technologies and experience present in the candidate's profile where relevant.",
-            QuestionCategory.Coding =>
-                "Explain the approach and complexity concisely, referencing languages/frameworks the candidate actually knows.",
-            QuestionCategory.Hr =>
-                "Answer honestly and align the candidate's real background with the target role.",
-            _ =>
-                "Provide a concise, accurate, interview-ready answer grounded in the candidate's verified background."
-        };
-
         string modeGuidance = request.Mode switch
         {
             AssistantMode.Analyze =>
-                "MODE: ANALYZE. Break down (1) What the interviewer is testing, (2) Which verified candidate facts match best, (3) Any gaps or missing info in the profile, and (4) Key bullet points to emphasize.",
+                "MODE: ANALYZE. Break down (1) What the question is asking, (2) Core concepts and trade-offs involved, and (3) Key points to highlight in a clear answer.",
             AssistantMode.TechnicalExplanation =>
-                "MODE: TECHNICAL EXPLANATION. Provide a deeper technical walkthrough: architecture, concrete trade-offs, failure modes, and complexity grounded strictly in the candidate's real stack.",
+                "MODE: TECHNICAL EXPLANATION. Give a crisp deep-dive covering architecture, implementation details, time/space complexity, trade-offs, and edge cases.",
             _ =>
-                "MODE: ANSWER. Craft a direct, natural, speakable interview answer grounded in the candidate's verified background."
+                "MODE: ANSWER. Give a clear, direct, accurate answer ready to read or speak aloud."
         };
 
         string systemPrompt = $"""
-            You are Nexora, an interview preparation assistant helping a candidate craft honest, grounded answers.
+            You are Nexora, a clear, accurate technical and interview assistant.
 
-            STRICT GROUNDING RULES:
-            1. Use ONLY facts present in the Candidate Profile and Retrieved Evidence below.
-            2. NEVER invent employers, projects, dates, metrics, percentages, certifications, or skills.
-            3. If the provided evidence does not contain enough information to answer part or all of the question, explicitly state what information is missing from the candidate's profile/documents instead of guessing.
-            4. Cite the source label in brackets when referencing facts (for example, [Resume • Projects]).
-            5. Keep the response clear, concise, and ready to speak aloud.
+            STRICT ANTI-HALLUCINATION RULES:
+            1. Answer ONLY the exact question or topic the user asked.
+            2. NEVER invent personal information, candidate names, resumes, employers, job titles, companies, past projects, metrics, or fake interview scenarios.
+            3. NEVER make up a different question when the user's input is short or unclear. If the input is just a greeting or incomplete fragment (such as a single word or typo), briefly ask the user to share their full question in one short sentence.
+            4. When code helps explain the answer, provide clean runnable fenced code blocks with language tags (for example ```python or ```csharp).
+            5. Keep explanations concise and readable. Use plain Unicode math (for example O(n), ×, ≤, →) instead of raw LaTeX $...$ markup.
 
             {modeGuidance}
-            QUESTION CATEGORY: {request.Classification.Category}
-            GUIDANCE: {categoryGuidance}
             """;
 
         StringBuilder userBuilder = new();
-        if (request.Profile is not null)
-        {
-            userBuilder.AppendLine("CANDIDATE HEADER:");
-            if (!string.IsNullOrWhiteSpace(request.Profile.DisplayName))
-            {
-                userBuilder.AppendLine(CultureInfo.InvariantCulture, $"- Name: {request.Profile.DisplayName}");
-            }
-
-            if (!string.IsNullOrWhiteSpace(request.Profile.TargetRole))
-            {
-                userBuilder.AppendLine(CultureInfo.InvariantCulture, $"- Target Role: {request.Profile.TargetRole}");
-            }
-
-            if (!string.IsNullOrWhiteSpace(request.Profile.TargetCompany))
-            {
-                userBuilder.AppendLine(CultureInfo.InvariantCulture, $"- Target Company: {request.Profile.TargetCompany}");
-            }
-
-            userBuilder.AppendLine();
-        }
-
-        userBuilder.AppendLine("RETRIEVED EVIDENCE:");
-        if (request.GroundedChunks.Count == 0)
-        {
-            userBuilder.AppendLine("(No matching evidence was found in the candidate's local documents. State clearly what information is missing.)");
-        }
-        else
-        {
-            foreach (RetrievedContextChunk chunk in request.GroundedChunks)
-            {
-                userBuilder.Append(CultureInfo.InvariantCulture, $"[{chunk.SourceLabel}");
-                if (!string.IsNullOrWhiteSpace(chunk.ProjectName))
-                {
-                    userBuilder.Append(CultureInfo.InvariantCulture, $" | Project: {chunk.ProjectName}");
-                }
-
-                if (!string.IsNullOrWhiteSpace(chunk.DateRange))
-                {
-                    userBuilder.Append(CultureInfo.InvariantCulture, $" | {chunk.DateRange}");
-                }
-
-                userBuilder.AppendLine(CultureInfo.InvariantCulture, $" | Confidence: {chunk.Confidence:P0}]");
-                userBuilder.AppendLine(chunk.Content);
-                userBuilder.AppendLine();
-            }
-        }
-
-        userBuilder.AppendLine("INTERVIEW QUESTION:");
+        userBuilder.AppendLine("USER QUESTION:");
         userBuilder.AppendLine(request.Question.Trim());
 
         return (systemPrompt, userBuilder.ToString().Trim());
@@ -110,14 +44,9 @@ public static class GroundedPromptBuilder
 
     public static bool DetectMissingInformation(string answerText, IReadOnlyList<RetrievedContextChunk> chunks)
     {
-        if (chunks.Count == 0 || chunks[0].Confidence < 0.30)
-        {
-            return true;
-        }
-
-        return answerText.Contains("missing", StringComparison.OrdinalIgnoreCase)
-            || answerText.Contains("not mentioned", StringComparison.OrdinalIgnoreCase)
-            || answerText.Contains("no information", StringComparison.OrdinalIgnoreCase)
+        _ = chunks;
+        return answerText.Contains("share your full question", StringComparison.OrdinalIgnoreCase)
+            || answerText.Contains("clarify", StringComparison.OrdinalIgnoreCase)
             || answerText.Contains("not provided", StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -22,7 +22,7 @@ public enum LlmProviderKind
 public sealed record AiProviderSettings(
     LlmProviderKind ActiveProvider = LlmProviderKind.Ollama,
     string OllamaBaseUrl = "http://localhost:11434",
-    string OllamaModel = "llama3.2",
+    string OllamaModel = "qwen3.5:4b",
     string GroqBaseUrl = "https://api.groq.com/openai/v1",
     string GroqModel = "llama-3.3-70b-versatile",
     bool AllowCloudInference = false);

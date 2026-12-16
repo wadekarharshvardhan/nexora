@@ -2,6 +2,7 @@ using System.IO;
 using System.Threading.Channels;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using Nexora.App.Models;
 using Nexora.App.Services;
 using Nexora.App.ViewModels;
 using Nexora.Core.Abstractions;
@@ -73,64 +74,48 @@ public sealed class MainViewModelTests
     }
 
     [Fact]
-    public async Task EndToEndUiWorkflow_ImportStartDetectStreamAndCopy_ShouldWorkFromViewModels()
+    public async Task EndToEndUiWorkflow_StartAskStreamAndCopy_ShouldWorkWithoutProfileOrPdfContext()
     {
-        (MainViewModel vm, _, ISettingsRepository settings, IConsentDialogService consent, _, IContextRetriever retriever, ILanguageModel llm, IClipboardService clipboard) = CreateSubject();
+        (MainViewModel vm, _, ISettingsRepository settings, IConsentDialogService consent, _, _, ILanguageModel llm, IClipboardService clipboard) = CreateSubject();
         await using (vm)
         {
             settings.GetSettingAsync(MainViewModel.ConsentSettingKey, Arg.Any<CancellationToken>()).Returns("true");
             consent.ConfirmCaptureConsentAsync(Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(true);
 
-            RetrievedContextChunk evidence = new(
-                Guid.NewGuid(),
-                "Nexora uses NAudio WASAPI and SQLite FTS5.",
-                "Resume • Projects",
-                "Projects",
-                "Nexora",
-                "2025 - Present",
-                0.92,
-                0.85,
-                0.88,
-                0.88);
-
-            retriever.RetrieveAsync("Tell me about the Nexora project?", 5, Arg.Any<CancellationToken>())
-                .Returns(new RetrievalResult(
-                    "Tell me about the Nexora project?",
-                    new QuestionClassification(QuestionCategory.ProjectDeepDive, 0.9, ["project"]),
-                    [evidence],
-                    UsedVectorSearch: true));
-
-            llm.StreamAnswerAsync(Arg.Is<LanguageModelRequest>(r => r.Mode == AssistantMode.Answer), Arg.Any<CancellationToken>())
-                .Returns(StreamTokens("I built ", "Nexora with ", "NAudio and SQLite."));
+            llm.StreamAnswerAsync(
+                    Arg.Is<LanguageModelRequest>(r => r.Mode == AssistantMode.Answer && r.Profile == null && r.GroundedChunks.Count == 0),
+                    Arg.Any<CancellationToken>())
+                .Returns(StreamTokens("Stateless ", "means each ", "request is independent."));
 
             llm.StreamAnswerAsync(Arg.Is<LanguageModelRequest>(r => r.Mode == AssistantMode.TechnicalExplanation), Arg.Any<CancellationToken>())
-                .Returns(StreamTokens("Technical deep dive: dual WASAPI channels."));
+                .Returns(StreamTokens("Technical deep dive: HTTP servers carry no session state."));
 
-            // 1. Start session
+            // 1. Initialize clears any legacy saved profile setting
+            await vm.InitializeAsync();
+            await settings.Received(1).RemoveSettingAsync("candidate.profile", Arg.Any<CancellationToken>());
+
+            // 2. Start session
             await vm.StartCaptureCommand.ExecuteAsync(null);
             vm.IsCapturing.Should().BeTrue();
 
-            // 2. Question detected / submitted -> streamed answer
-            vm.ManualQuestionInput = "Tell me about the Nexora project?";
+            // 3. Question submitted -> streamed answer
+            vm.ManualQuestionInput = "What does stateless mean?";
             await vm.SubmitManualQuestionCommand.ExecuteAsync(null);
 
-            await WaitUntilAsync(() => vm.StreamedAnswer == "I built Nexora with NAudio and SQLite.");
+            await WaitUntilAsync(() => vm.StreamedAnswer == "Stateless means each request is independent.");
 
-            vm.DetectedQuestion.Should().Be("Tell me about the Nexora project?");
-            vm.StreamedAnswer.Should().Be("I built Nexora with NAudio and SQLite.");
-            vm.EvidenceChunks.Should().ContainSingle();
-            vm.FollowUpQuestions.Should().NotBeEmpty();
-            vm.AnswerCitations.Should().Contain("Resume • Projects");
+            vm.DetectedQuestion.Should().Be("What does stateless mean?");
+            vm.StreamedAnswer.Should().Be("Stateless means each request is independent.");
 
-            // 3. Copy answer
+            // 4. Copy answer
             vm.CopyAnswerCommand.Execute(null);
-            clipboard.Received(1).SetText("I built Nexora with NAudio and SQLite.");
+            clipboard.Received(1).SetText("Stateless means each request is independent.");
             vm.CopiedBannerVisible.Should().BeTrue();
 
-            // 4. Technical Explanation button
+            // 5. Technical Explanation button
             await vm.ExplainTechnicallyCommand.ExecuteAsync(null);
-            await WaitUntilAsync(() => vm.StreamedAnswer == "Technical deep dive: dual WASAPI channels.");
-            vm.StreamedAnswer.Should().Be("Technical deep dive: dual WASAPI channels.");
+            await WaitUntilAsync(() => vm.StreamedAnswer == "Technical deep dive: HTTP servers carry no session state.");
+            vm.StreamedAnswer.Should().Be("Technical deep dive: HTTP servers carry no session state.");
             vm.AnswerPanelTitle.Should().Be("Technical Explanation");
         }
     }
@@ -153,6 +138,179 @@ public sealed class MainViewModelTests
             micItem.SourceLabel.Should().Be("Mic");
             sysItem.SourceLabel.Should().Be("System audio");
             sysItem.SourceLabel.Should().NotContain("Interviewer");
+        }
+    }
+
+    [Fact]
+    public void FormattedAnswerParser_ShouldSplitProseAndCodeBlocksIncludingIncompleteStream()
+    {
+        const string markdown = """
+            ### Code Example
+            Use binary search over the sorted array:
+
+            ```javascript
+            function search(nums, target) {
+              return -1;
+            }
+            ```
+
+            ### How It Works
+            1. Call `factorial(5)` for ($5 \times factorial(4)$).
+            - Complexity is $O(n)$.
+            """;
+
+        IReadOnlyList<AnswerBlock> blocks = FormattedAnswerParser.Parse(markdown);
+
+        blocks.Should().HaveCount(6);
+        blocks[0].Kind.Should().Be(AnswerBlockKind.Heading);
+        blocks[0].Content.Should().Be("Code Example");
+        blocks[1].Kind.Should().Be(AnswerBlockKind.Paragraph);
+        blocks[1].Content.Should().Contain("binary search");
+        blocks[2].Kind.Should().Be(AnswerBlockKind.CodeBlock);
+        blocks[2].IsCodeBlock.Should().BeTrue();
+        blocks[2].Language.Should().Be("javascript");
+        blocks[2].Content.Should().Contain("function search(nums, target)");
+        blocks[3].Kind.Should().Be(AnswerBlockKind.Heading);
+        blocks[3].Content.Should().Be("How It Works");
+        blocks[4].Kind.Should().Be(AnswerBlockKind.BulletItem);
+        blocks[4].Content.Should().Be("1. Call factorial(5) for (5 × factorial(4)).");
+        blocks[5].Kind.Should().Be(AnswerBlockKind.BulletItem);
+        blocks[5].Content.Should().Be("• Complexity is O(n).");
+
+        // Incomplete streaming fence should already render inside a code container.
+        IReadOnlyList<AnswerBlock> partial = FormattedAnswerParser.Parse("```csharp\nvar x = 1;");
+        partial.Should().ContainSingle();
+        partial[0].IsCodeBlock.Should().BeTrue();
+        partial[0].Language.Should().Be("csharp");
+    }
+
+    [Fact]
+    public async Task ToggleLightDarkTheme_ShouldSwitchModesCleanly()
+    {
+        (MainViewModel vm, _, _, _, _, _, _, _) = CreateSubject();
+        await using (vm)
+        {
+            vm.ActiveThemeMode.Should().Be(AppThemeMode.Light);
+            vm.IsLightTheme.Should().BeTrue();
+            vm.ThemeToggleLabel.Should().Be("Dark");
+
+            vm.ToggleLightDarkThemeCommand.Execute(null);
+            vm.ActiveThemeMode.Should().Be(AppThemeMode.Dark);
+            vm.IsLightTheme.Should().BeFalse();
+            vm.ThemeToggleLabel.Should().Be("Light");
+
+            vm.ToggleLightDarkThemeCommand.Execute(null);
+            vm.ActiveThemeMode.Should().Be(AppThemeMode.Light);
+            vm.IsLightTheme.Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task HudToggles_AndCopyCodeBlock_ShouldManageCardDrawersAndClipboard()
+    {
+        (MainViewModel vm, _, _, _, _, _, _, IClipboardService clipboard) = CreateSubject();
+        await using (vm)
+        {
+            vm.IsCardExpanded.Should().BeTrue();
+            vm.ShowHideLabel.Should().Be("Hide");
+
+            vm.ToggleCardVisibilityCommand.Execute(null);
+            vm.IsCardExpanded.Should().BeFalse();
+            vm.ShowHideLabel.Should().Be("Show");
+
+            vm.IsChatInputVisible.Should().BeTrue();
+            vm.ToggleChatInputCommand.Execute(null);
+            vm.IsChatInputVisible.Should().BeFalse();
+            vm.ToggleChatInputCommand.Execute(null);
+            vm.IsCardExpanded.Should().BeTrue();
+            vm.IsChatInputVisible.Should().BeTrue();
+
+            vm.ToggleTranscriptDrawerCommand.Execute(null);
+            vm.IsTranscriptDrawerOpen.Should().BeTrue();
+
+            vm.StreamedAnswer = "Intro\n```csharp\nreturn 42;\n```\nOutro";
+            vm.AnswerBlocks.Should().HaveCount(3);
+
+            vm.CopyCodeBlockCommand.Execute("return 42;");
+            clipboard.Received(1).SetText("return 42;");
+            vm.CopiedBannerVisible.Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public void CodeSyntaxHighlighter_ShouldClassifyKeywordsCommentsStringsNumbersAndFunctions()
+    {
+        const string pythonCode = """
+            # Base case
+            def factorial(n):
+                if n <= 1:
+                    return 1
+                print("done")
+            """;
+
+        IReadOnlyList<CodeToken> pyTokens = CodeSyntaxHighlighter.Tokenize(pythonCode, "python");
+
+        pyTokens.Should().Contain(t => t.Kind == CodeTokenKind.Comment && t.Text == "# Base case");
+        pyTokens.Should().Contain(t => t.Kind == CodeTokenKind.Keyword && t.Text == "def");
+        pyTokens.Should().Contain(t => t.Kind == CodeTokenKind.Function && t.Text == "factorial");
+        pyTokens.Should().Contain(t => t.Kind == CodeTokenKind.Number && t.Text == "1");
+        pyTokens.Should().Contain(t => t.Kind == CodeTokenKind.StringLiteral && t.Text == "\"done\"");
+
+        const string jsCode = "let mid = Math.floor((left + right) / 2); // midpoint";
+        IReadOnlyList<CodeToken> jsTokens = CodeSyntaxHighlighter.Tokenize(jsCode, "javascript");
+
+        jsTokens.Should().Contain(t => t.Kind == CodeTokenKind.Keyword && t.Text == "let");
+        jsTokens.Should().Contain(t => t.Kind == CodeTokenKind.TypeOrBuiltin && t.Text == "Math");
+        jsTokens.Should().Contain(t => t.Kind == CodeTokenKind.Function && t.Text == "floor");
+        jsTokens.Should().Contain(t => t.Kind == CodeTokenKind.Comment && t.Text == "// midpoint");
+    }
+
+    [Fact]
+    public async Task ClearAnswerCommand_ShouldResetQuestionAnswerAndButtonStates()
+    {
+        (MainViewModel vm, _, _, _, _, _, _, _) = CreateSubject();
+        await using (vm)
+        {
+            vm.ClearAnswerCommand.CanExecute(null).Should().BeFalse();
+            vm.CopyAnswerCommand.CanExecute(null).Should().BeFalse();
+            vm.RegenerateAnswerCommand.CanExecute(null).Should().BeFalse();
+
+            vm.DetectedQuestion = "What is binary search?";
+            vm.StreamedAnswer = "Binary search splits a sorted array in half.";
+
+            vm.ClearAnswerCommand.CanExecute(null).Should().BeTrue();
+            vm.CopyAnswerCommand.CanExecute(null).Should().BeTrue();
+            vm.RegenerateAnswerCommand.CanExecute(null).Should().BeTrue();
+
+            vm.ClearAnswerCommand.Execute(null);
+
+            vm.DetectedQuestion.Should().BeEmpty();
+            vm.StreamedAnswer.Should().BeEmpty();
+            vm.AnswerBlocks.Should().BeEmpty();
+            vm.ClearAnswerCommand.CanExecute(null).Should().BeFalse();
+            vm.CopyAnswerCommand.CanExecute(null).Should().BeFalse();
+        }
+    }
+
+    [Fact]
+    public void AppHostFactory_ShouldResolveMainViewModelWithoutProfileOrPdfServices()
+    {
+        string tempLocalAppData = Path.Combine(Path.GetTempPath(), $"nexora-host-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempLocalAppData);
+
+        try
+        {
+            using Microsoft.Extensions.Hosting.IHost host = AppHostFactory.CreateHost(localAppDataOverride: tempLocalAppData);
+            MainViewModel vm = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<MainViewModel>(host.Services);
+            vm.Should().NotBeNull();
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (Directory.Exists(tempLocalAppData))
+            {
+                Directory.Delete(tempLocalAppData, recursive: true);
+            }
         }
     }
 
@@ -204,22 +362,8 @@ public sealed class MainViewModelTests
         IThemeService themeService = Substitute.For<IThemeService>();
         IUiDispatcher dispatcher = new ImmediateUiDispatcher();
 
-        ProfileViewModel profileVm = new(
-            Substitute.For<IDocumentImportService>(),
-            settings,
-            Substitute.For<IContextIndexer>(),
-            Substitute.For<IFileOpenDialogService>(),
-            NullLogger<ProfileViewModel>.Instance);
-
-        ContextViewModel contextVm = new(
-            retriever,
-            Substitute.For<IContextIndexer>(),
-            settings);
-
         AiAssistantViewModel assistantVm = new(
             aiSettings,
-            retriever,
-            settings,
             languageModel,
             dispatcher,
             NullLogger<AiAssistantViewModel>.Instance);
@@ -246,8 +390,6 @@ public sealed class MainViewModelTests
             clipboard,
             themeService,
             dispatcher,
-            profileVm,
-            contextVm,
             assistantVm,
             NullLogger<MainViewModel>.Instance);
 

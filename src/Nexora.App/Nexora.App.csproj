@@ -32,8 +32,6 @@
     <ProjectReference Include="..\Nexora.Core\Nexora.Core.csproj" />
     <ProjectReference Include="..\Nexora.Audio\Nexora.Audio.csproj" />
     <ProjectReference Include="..\Nexora.Speech\Nexora.Speech.csproj" />
-    <ProjectReference Include="..\Nexora.Documents\Nexora.Documents.csproj" />
-    <ProjectReference Include="..\Nexora.Retrieval\Nexora.Retrieval.csproj" />
     <ProjectReference Include="..\Nexora.Ai\Nexora.Ai.csproj" />
     <ProjectReference Include="..\Nexora.Data\Nexora.Data.csproj" />
   </ItemGroup>

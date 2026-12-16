@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using Nexora.App.Models;
 using Nexora.App.Services;
 using Nexora.Audio.Recording;
 using Nexora.Core.Abstractions;
@@ -35,6 +37,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly IClipboardService _clipboardService;
     private readonly IThemeService _themeService;
     private readonly IUiDispatcher _uiDispatcher;
+    private readonly IDataMaintenanceService? _dataMaintenanceService;
     private readonly ILogger<MainViewModel> _logger;
 
     private readonly PcmCaptureBuffer _microphoneBuffer = new();
@@ -43,8 +46,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly Task _microphoneReaderTask;
     private readonly Task _systemReaderTask;
     private readonly Task _pipelineEventsTask;
+    private readonly Task _sessionTimerTask;
 
     private InterviewSession? _activeSession;
+    private TimeSpan _accumulatedElapsed = TimeSpan.Zero;
+    private DateTimeOffset? _captureSegmentStartedUtc;
 
     [ObservableProperty]
     private AudioDeviceInfo? _selectedMicrophoneDevice;
@@ -63,7 +69,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSessionActive))]
+    [NotifyPropertyChangedFor(nameof(IsNotCapturing))]
     [NotifyPropertyChangedFor(nameof(RecordingStatusLabel))]
+    [NotifyPropertyChangedFor(nameof(HeaderStatusText))]
     [NotifyCanExecuteChangedFor(nameof(StartCaptureCommand))]
     [NotifyCanExecuteChangedFor(nameof(PauseSessionCommand))]
     [NotifyCanExecuteChangedFor(nameof(StopCaptureCommand))]
@@ -98,28 +106,33 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private AssistantMode _selectedAssistantMode = AssistantMode.Answer;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDetectedQuestion))]
+    [NotifyCanExecuteChangedFor(nameof(RegenerateAnswerCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ExplainTechnicallyCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearAnswerCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SubmitManualQuestionCommand))]
     private string _detectedQuestion = string.Empty;
 
     [ObservableProperty]
-    private string _detectedCategoryLabel = "Awaiting question";
-
-    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitManualQuestionCommand))]
     private string _manualQuestionInput = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAnswerContent))]
+    [NotifyPropertyChangedFor(nameof(HeaderStatusText))]
     [NotifyCanExecuteChangedFor(nameof(CopyAnswerCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearAnswerCommand))]
     private string _streamedAnswer = string.Empty;
 
     [ObservableProperty]
     private string _answerPanelTitle = "Suggested Answer";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HeaderStatusText))]
     [NotifyCanExecuteChangedFor(nameof(RegenerateAnswerCommand))]
     [NotifyCanExecuteChangedFor(nameof(ExplainTechnicallyCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearAnswerCommand))]
     private bool _isGeneratingAnswer;
-
-    [ObservableProperty]
-    private bool _hasMissingEvidenceWarning;
 
     [ObservableProperty]
     private bool _copiedBannerVisible;
@@ -141,10 +154,29 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private string? _actionableErrorMessage;
 
     [ObservableProperty]
-    private string _statusMessage = "Ready. Import your profile or click Start Session to begin.";
+    [NotifyPropertyChangedFor(nameof(HeaderStatusText))]
+    private string _statusMessage = "Ready. Ask a question below or click Mic to start.";
 
     [ObservableProperty]
     private bool _isSetupDrawerOpen;
+
+    [ObservableProperty]
+    private bool _isTranscriptDrawerOpen;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowHideLabel))]
+    private bool _isCardExpanded = true;
+
+    [ObservableProperty]
+    private bool _isChatInputVisible = true;
+
+    [ObservableProperty]
+    private string _sessionElapsedText = "00:00";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsLightTheme))]
+    [NotifyPropertyChangedFor(nameof(ThemeToggleLabel))]
+    private AppThemeMode _activeThemeMode = AppThemeMode.Light;
 
     [ObservableProperty]
     private bool _isHighContrast;
@@ -173,10 +205,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         IClipboardService clipboardService,
         IThemeService themeService,
         IUiDispatcher uiDispatcher,
-        ProfileViewModel profile,
-        ContextViewModel context,
         AiAssistantViewModel assistant,
-        ILogger<MainViewModel> logger)
+        ILogger<MainViewModel> logger,
+        IDataMaintenanceService? dataMaintenanceService = null)
     {
         _deviceEnumerator = deviceEnumerator ?? throw new ArgumentNullException(nameof(deviceEnumerator));
         _audioCapture = audioCapture ?? throw new ArgumentNullException(nameof(audioCapture));
@@ -191,10 +222,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
         _themeService = themeService ?? throw new ArgumentNullException(nameof(themeService));
         _uiDispatcher = uiDispatcher ?? throw new ArgumentNullException(nameof(uiDispatcher));
-        Profile = profile ?? throw new ArgumentNullException(nameof(profile));
-        Context = context ?? throw new ArgumentNullException(nameof(context));
         Assistant = assistant ?? throw new ArgumentNullException(nameof(assistant));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _dataMaintenanceService = dataMaintenanceService;
 
         _deviceEnumerator.DevicesChanged += OnDevicesChanged;
         _audioCapture.SourceStatusChanged += OnSourceStatusChanged;
@@ -217,22 +247,29 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _backgroundCts.Token));
 
         _pipelineEventsTask = Task.Run(() => ConsumePipelineUiEventsAsync(_backgroundCts.Token));
+        _sessionTimerTask = Task.Run(() => RunSessionElapsedClockAsync(_backgroundCts.Token));
     }
 
-    public ProfileViewModel Profile { get; }
-    public ContextViewModel Context { get; }
     public AiAssistantViewModel Assistant { get; }
 
     public ObservableCollection<AudioDeviceInfo> MicrophoneDevices { get; } = [];
     public ObservableCollection<AudioDeviceInfo> SystemDevices { get; } = [];
     public ObservableCollection<TranscriptItemViewModel> TranscriptItems { get; } = [];
-    public ObservableCollection<RetrievedContextChunk> EvidenceChunks { get; } = [];
-    public ObservableCollection<string> FollowUpQuestions { get; } = [];
-    public ObservableCollection<string> AnswerCitations { get; } = [];
+    public ObservableCollection<AnswerBlock> AnswerBlocks { get; } = [];
 
     public bool IsSessionActive => IsCapturing || IsPaused;
+    public bool IsNotCapturing => !IsCapturing;
+    public bool IsLightTheme => ActiveThemeMode == AppThemeMode.Light;
+    public string ThemeToggleLabel => IsLightTheme ? "Dark" : "Light";
+    public bool HasDetectedQuestion => !string.IsNullOrWhiteSpace(DetectedQuestion);
+    public bool HasAnswerContent => !string.IsNullOrWhiteSpace(StreamedAnswer);
     public bool HasActionableError => !string.IsNullOrWhiteSpace(ActionableErrorMessage);
     public string PauseButtonLabel => IsPaused ? "Resume" : "Pause";
+    public string ShowHideLabel => IsCardExpanded ? "Hide" : "Show";
+
+    public string HeaderStatusText => IsGeneratingAnswer
+        ? "Thinking..."
+        : (IsCapturing ? "Listening..." : (HasAnswerContent ? "Answer ready" : StatusMessage));
 
     public string RecordingStatusLabel => IsCapturing
         ? "RECORDING"
@@ -264,7 +301,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await Profile.LoadProfileCommand.ExecuteAsync(null);
+        // Ensure no legacy candidate profile info stays active in settings.
+        await _settingsRepository.RemoveSettingAsync("candidate.profile", cancellationToken);
         await Assistant.LoadSettingsCommand.ExecuteAsync(null);
         await RefreshModelStatusAsync(cancellationToken);
         await _pipeline.StartAsync(cancellationToken);
@@ -343,6 +381,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool CanSaveSystemWav() => HasSystemAudio;
     private bool CanCopyAnswer() => !string.IsNullOrWhiteSpace(StreamedAnswer);
     private bool CanRegenerateOrExplain() => !IsGeneratingAnswer && !string.IsNullOrWhiteSpace(DetectedQuestion);
+    private bool CanClearAnswer() => !IsGeneratingAnswer && (!string.IsNullOrWhiteSpace(StreamedAnswer) || !string.IsNullOrWhiteSpace(DetectedQuestion));
+    private bool CanSubmitManualQuestion() => !string.IsNullOrWhiteSpace(ManualQuestionInput) || !string.IsNullOrWhiteSpace(DetectedQuestion);
     private bool CanDownloadSpeechModels() => !IsDownloadingSpeechModels;
 
     [RelayCommand(CanExecute = nameof(CanStartCapture))]
@@ -375,6 +415,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         HasSystemAudio = false;
         MicrophoneLevel = 0;
         SystemAudioLevel = 0;
+        _accumulatedElapsed = TimeSpan.Zero;
+        SessionElapsedText = "00:00";
 
         _activeSession = new InterviewSession(
             Guid.NewGuid(),
@@ -395,6 +437,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         if (IsCapturing)
         {
+            AccumulateElapsedTime();
             await _audioCapture.StopAsync(cancellationToken);
             IsCapturing = false;
             IsPaused = true;
@@ -415,6 +458,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand(CanExecute = nameof(CanStopCapture))]
     private async Task StopCaptureAsync(CancellationToken cancellationToken)
     {
+        AccumulateElapsedTime();
         await _audioCapture.StopAsync(cancellationToken);
         await _pipeline.StopAsync(waitForDrain: true, cancellationToken);
 
@@ -425,6 +469,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _activeSession = null;
         }
 
+        _accumulatedElapsed = TimeSpan.Zero;
+        SessionElapsedText = "00:00";
         IsCapturing = false;
         IsPaused = false;
         MicrophoneLevel = 0;
@@ -444,6 +490,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         try
         {
             await _audioCapture.StartAsync(selection, cancellationToken);
+            _captureSegmentStartedUtc = DateTimeOffset.UtcNow;
             IsCapturing = true;
             IsPaused = false;
             VadStatus = _speechModelOptions.IsSileroModelAvailable ? "VAD: Listening" : "VAD: No model";
@@ -460,7 +507,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSubmitManualQuestion))]
     private async Task SubmitManualQuestionAsync(CancellationToken cancellationToken)
     {
         string question = string.IsNullOrWhiteSpace(ManualQuestionInput)
@@ -527,9 +574,34 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         _clipboardService.SetText(StreamedAnswer);
-        CopiedBannerVisible = true;
+        ShowCopiedFeedback();
         StatusMessage = "Answer copied to clipboard.";
+    }
 
+    [RelayCommand(CanExecute = nameof(CanClearAnswer))]
+    private void ClearAnswer()
+    {
+        DetectedQuestion = string.Empty;
+        StreamedAnswer = string.Empty;
+        StatusMessage = "Ready. Ask a question below or click Mic to start.";
+    }
+
+    [RelayCommand]
+    private void CopyCodeBlock(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return;
+        }
+
+        _clipboardService.SetText(code);
+        ShowCopiedFeedback();
+        StatusMessage = "Code snippet copied to clipboard.";
+    }
+
+    private void ShowCopiedFeedback()
+    {
+        CopiedBannerVisible = true;
         _ = Task.Run(async () =>
         {
             await Task.Delay(TimeSpan.FromMilliseconds(1800), _backgroundCts.Token).ConfigureAwait(false);
@@ -538,7 +610,92 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     [RelayCommand]
-    private void OpenSetupDrawer() => IsSetupDrawerOpen = true;
+    private void ToggleCardVisibility() => IsCardExpanded = !IsCardExpanded;
+
+    [RelayCommand]
+    private void ToggleChatInput()
+    {
+        IsCardExpanded = true;
+        IsChatInputVisible = !IsChatInputVisible;
+    }
+
+    [RelayCommand]
+    private void ToggleTranscriptDrawer()
+    {
+        IsCardExpanded = true;
+        IsTranscriptDrawerOpen = !IsTranscriptDrawerOpen;
+    }
+
+    [RelayCommand]
+    private void CloseTranscriptDrawer() => IsTranscriptDrawerOpen = false;
+
+    [RelayCommand]
+    private async Task ClearAllLocalDataAsync(CancellationToken cancellationToken)
+    {
+        if (_dataMaintenanceService is not null)
+        {
+            await _dataMaintenanceService.DeleteAllUserDataAsync(cancellationToken);
+        }
+
+        TranscriptItems.Clear();
+        ClearAnswer();
+        await Assistant.LoadSettingsCommand.ExecuteAsync(null);
+        await RefreshModelStatusAsync(cancellationToken);
+        StatusMessage = "All local database sessions, transcripts, and stored profile data cleared.";
+    }
+
+    [RelayCommand]
+    private async Task SwitchToAnswerModeAsync(CancellationToken cancellationToken)
+    {
+        SelectedAssistantMode = AssistantMode.Answer;
+        IsCardExpanded = true;
+        if (!string.IsNullOrWhiteSpace(ManualQuestionInput))
+        {
+            await SubmitManualQuestionAsync(cancellationToken);
+            return;
+        }
+
+        if (!IsGeneratingAnswer && !string.IsNullOrWhiteSpace(DetectedQuestion))
+        {
+            await _pipeline.SubmitQuestionAsync(DetectedQuestion, AssistantMode.Answer, cancellationToken);
+        }
+    }
+
+    [RelayCommand]
+    private async Task SwitchToAnalyzeModeAsync(CancellationToken cancellationToken)
+    {
+        SelectedAssistantMode = AssistantMode.Analyze;
+        IsCardExpanded = true;
+        if (!string.IsNullOrWhiteSpace(ManualQuestionInput))
+        {
+            await SubmitManualQuestionAsync(cancellationToken);
+            return;
+        }
+
+        if (!IsGeneratingAnswer && !string.IsNullOrWhiteSpace(DetectedQuestion))
+        {
+            await _pipeline.SubmitQuestionAsync(DetectedQuestion, AssistantMode.Analyze, cancellationToken);
+        }
+    }
+
+    [RelayCommand]
+    private async Task ToggleMicCaptureAsync(CancellationToken cancellationToken)
+    {
+        if (!IsCapturing && !IsPaused)
+        {
+            await StartCaptureAsync(cancellationToken);
+            return;
+        }
+
+        await PauseSessionAsync(cancellationToken);
+    }
+
+    [RelayCommand]
+    private void OpenSetupDrawer()
+    {
+        IsCardExpanded = true;
+        IsSetupDrawerOpen = true;
+    }
 
     [RelayCommand]
     private async Task CloseSetupDrawerAsync()
@@ -548,10 +705,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     [RelayCommand]
+    private void ToggleLightDarkTheme()
+    {
+        ActiveThemeMode = ActiveThemeMode == AppThemeMode.Light ? AppThemeMode.Dark : AppThemeMode.Light;
+        IsHighContrast = false;
+        _themeService.ApplyTheme(ActiveThemeMode);
+    }
+
+    [RelayCommand]
     private void ToggleHighContrast()
     {
         IsHighContrast = !IsHighContrast;
-        _themeService.ApplyTheme(IsHighContrast);
+        ActiveThemeMode = IsHighContrast ? AppThemeMode.HighContrast : AppThemeMode.Light;
+        _themeService.ApplyTheme(ActiveThemeMode);
     }
 
     [RelayCommand]
@@ -699,8 +865,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                         _uiDispatcher.Invoke(() => DetectedQuestion = questionEvent.QuestionText);
                         break;
 
-                    case RetrievalCompletedUiEvent retrievalEvent:
-                        _uiDispatcher.Invoke(() => ApplyRetrievalToUi(retrievalEvent.Retrieval));
+                    case RetrievalCompletedUiEvent:
                         break;
 
                     case AnswerStreamStartedUiEvent startedEvent:
@@ -737,7 +902,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                         {
                             StreamedAnswer = completedEvent.FullText;
                             IsGeneratingAnswer = false;
-                            StatusMessage = "Grounded answer ready.";
+                            StatusMessage = "Answer ready.";
                             RegenerateAnswerCommand.NotifyCanExecuteChanged();
                             ExplainTechnicallyCommand.NotifyCanExecuteChanged();
                         });
@@ -774,30 +939,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         catch (OperationCanceledException)
         {
             // Expected during shutdown.
-        }
-    }
-
-    private void ApplyRetrievalToUi(RetrievalResult retrieval)
-    {
-        DetectedCategoryLabel = $"{retrieval.Classification.Category} ({retrieval.Classification.Confidence:P0})";
-        HasMissingEvidenceWarning = retrieval.Chunks.Count == 0 || retrieval.Chunks[0].Confidence < 0.30;
-
-        EvidenceChunks.Clear();
-        foreach (RetrievedContextChunk chunk in retrieval.Chunks)
-        {
-            EvidenceChunks.Add(chunk);
-        }
-
-        AnswerCitations.Clear();
-        foreach (string citation in retrieval.Chunks.Select(c => c.SourceLabel).Distinct(StringComparer.Ordinal))
-        {
-            AnswerCitations.Add(citation);
-        }
-
-        FollowUpQuestions.Clear();
-        foreach (string followUp in FollowUpQuestionGenerator.Generate(retrieval.Classification, retrieval.Chunks))
-        {
-            FollowUpQuestions.Add(followUp);
         }
     }
 
@@ -871,8 +1012,67 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         await _pipeline.DisposeAsync().ConfigureAwait(false);
         await _backgroundCts.CancelAsync().ConfigureAwait(false);
         await Task.WhenAny(
-            Task.WhenAll(_microphoneReaderTask, _systemReaderTask, _pipelineEventsTask),
+            Task.WhenAll(_microphoneReaderTask, _systemReaderTask, _pipelineEventsTask, _sessionTimerTask),
             Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false);
         _backgroundCts.Dispose();
+    }
+
+    partial void OnStreamedAnswerChanged(string value)
+    {
+        IReadOnlyList<AnswerBlock> parsed = FormattedAnswerParser.Parse(value);
+
+        // Update matching prefix blocks in place to eliminate scroll jitter during live streaming.
+        int sharedCount = Math.Min(AnswerBlocks.Count, parsed.Count);
+        for (int i = 0; i < sharedCount; i++)
+        {
+            if (AnswerBlocks[i] != parsed[i])
+            {
+                AnswerBlocks[i] = parsed[i];
+            }
+        }
+
+        while (AnswerBlocks.Count > parsed.Count)
+        {
+            AnswerBlocks.RemoveAt(AnswerBlocks.Count - 1);
+        }
+
+        for (int i = sharedCount; i < parsed.Count; i++)
+        {
+            AnswerBlocks.Add(parsed[i]);
+        }
+    }
+
+    private void AccumulateElapsedTime()
+    {
+        if (_captureSegmentStartedUtc is not null)
+        {
+            _accumulatedElapsed += DateTimeOffset.UtcNow - _captureSegmentStartedUtc.Value;
+            _captureSegmentStartedUtc = null;
+        }
+    }
+
+    private async Task RunSessionElapsedClockAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (!IsCapturing || _captureSegmentStartedUtc is null)
+                {
+                    continue;
+                }
+
+                TimeSpan total = _accumulatedElapsed + (DateTimeOffset.UtcNow - _captureSegmentStartedUtc.Value);
+                string formatted = total.TotalHours >= 1
+                    ? total.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture)
+                    : total.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
+                _uiDispatcher.Invoke(() => SessionElapsedText = formatted);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected during shutdown.
+        }
     }
 }

@@ -11,22 +11,44 @@ public sealed class RuleBasedQuestionDetector : IQuestionDetector
     [
         "tell me",
         "walk me through",
-        "can you explain",
-        "could you explain",
-        "would you explain",
+        "can you",
+        "could you",
+        "would you",
+        "do you",
+        "did you",
+        "have you",
+        "are you",
+        "will you",
         "describe a time",
-        "describe how",
-        "how would you",
-        "how do you",
-        "how did you",
+        "describe ",
+        "how would",
+        "how do",
+        "how did",
+        "how does",
+        "how is",
+        "how are",
+        "how can",
+        "how to",
         "what is",
+        "what's",
         "what are",
         "what was",
-        "why did you",
-        "why do you",
+        "what were",
+        "what does",
+        "what do",
+        "which ",
+        "why did",
+        "why do",
+        "why does",
+        "why is",
         "explain ",
+        "define ",
         "compare ",
-        "when have you"
+        "write ",
+        "implement ",
+        "solve ",
+        "when have you",
+        "difference between"
     ];
 
     /// <inheritdoc />
@@ -38,7 +60,8 @@ public sealed class RuleBasedQuestionDetector : IQuestionDetector
         }
 
         string trimmed = transcriptText.Trim();
-        if (trimmed.Length < 8)
+        int wordCount = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        if (trimmed.Length < 10 || wordCount < 2)
         {
             return new QuestionDetectionResult(false, string.Empty, 0.0);
         }
@@ -49,7 +72,7 @@ public sealed class RuleBasedQuestionDetector : IQuestionDetector
         }
 
         string lower = trimmed.ToLowerInvariant();
-        if (QuestionStarters.Any(prefix => lower.StartsWith(prefix, StringComparison.Ordinal)))
+        if (wordCount >= 3 && QuestionStarters.Any(prefix => lower.StartsWith(prefix, StringComparison.Ordinal)))
         {
             return new QuestionDetectionResult(true, trimmed, 0.80);
         }

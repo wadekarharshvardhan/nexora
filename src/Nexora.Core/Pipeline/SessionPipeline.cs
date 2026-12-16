@@ -13,9 +13,9 @@ public sealed class SessionPipeline : ISessionPipeline
     private readonly IVoiceActivityDetector _vad;
     private readonly ITranscriber _transcriber;
     private readonly IQuestionDetector _questionDetector;
-    private readonly IContextRetriever _contextRetriever;
+    private readonly IContextRetriever? _contextRetriever;
     private readonly ILanguageModel _languageModel;
-    private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsRepository? _settingsRepository;
     private readonly PipelineOptions _options;
 
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -46,17 +46,17 @@ public sealed class SessionPipeline : ISessionPipeline
         IVoiceActivityDetector vad,
         ITranscriber transcriber,
         IQuestionDetector questionDetector,
-        IContextRetriever contextRetriever,
+        IContextRetriever? contextRetriever,
         ILanguageModel languageModel,
-        ISettingsRepository settingsRepository,
+        ISettingsRepository? settingsRepository = null,
         PipelineOptions? options = null)
     {
         _vad = vad ?? throw new ArgumentNullException(nameof(vad));
         _transcriber = transcriber ?? throw new ArgumentNullException(nameof(transcriber));
         _questionDetector = questionDetector ?? throw new ArgumentNullException(nameof(questionDetector));
-        _contextRetriever = contextRetriever ?? throw new ArgumentNullException(nameof(contextRetriever));
+        _contextRetriever = contextRetriever;
         _languageModel = languageModel ?? throw new ArgumentNullException(nameof(languageModel));
-        _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
+        _settingsRepository = settingsRepository;
         _options = options ?? new PipelineOptions();
 
         int maxStt = Math.Max(1, _options.MaxConcurrentSttJobs);
@@ -450,7 +450,8 @@ public sealed class SessionPipeline : ISessionPipeline
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    // Previous job superseded by a newer question.
+                    // Previous job superseded by a newer question; reset stage indicator if idle.
+                    EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Ready"));
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
                 {
@@ -471,28 +472,24 @@ public sealed class SessionPipeline : ISessionPipeline
 
     private async Task ProcessAiWorkItemAsync(AiWorkItem item, CancellationToken jobToken)
     {
-        EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Retrieving context..."));
-        RetrievalResult retrieval = await _contextRetriever
-            .RetrieveAsync(item.QuestionText, topK: 5, jobToken)
-            .ConfigureAwait(false);
+        _ = _contextRetriever;
+        _ = _settingsRepository;
 
+        QuestionClassification classification = new(QuestionCategory.Technical, 1.0, []);
+        RetrievalResult retrieval = new(item.QuestionText, classification, [], UsedVectorSearch: false);
         EmitUiEvent(new RetrievalCompletedUiEvent(retrieval));
-
-        CandidateProfile? profile = await _settingsRepository
-            .GetProfileAsync(jobToken)
-            .ConfigureAwait(false);
 
         EmitUiEvent(new AnswerStreamStartedUiEvent(
             item.QuestionText,
             item.Mode,
-            retrieval.Classification,
-            retrieval.Chunks));
+            classification,
+            []));
 
         LanguageModelRequest request = new(
             item.QuestionText,
-            retrieval.Classification,
-            retrieval.Chunks,
-            profile,
+            classification,
+            [],
+            Profile: null,
             item.Mode);
 
         EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Streaming..."));
@@ -504,7 +501,13 @@ public sealed class SessionPipeline : ISessionPipeline
             EmitUiEvent(new AnswerTokenUiEvent(token));
         }
 
-        EmitUiEvent(new AnswerCompletedUiEvent(item.QuestionText, item.Mode, answerBuffer.ToString().Trim()));
+        string finalText = answerBuffer.ToString().Trim();
+        if (string.IsNullOrWhiteSpace(finalText))
+        {
+            throw new InvalidOperationException("The language model completed without returning any answer text.");
+        }
+
+        EmitUiEvent(new AnswerCompletedUiEvent(item.QuestionText, item.Mode, finalText));
         EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Ready"));
     }
 

@@ -6,10 +6,9 @@ using Nexora.Ai.DependencyInjection;
 using Nexora.App.Logging;
 using Nexora.App.ViewModels;
 using Nexora.Audio.DependencyInjection;
+using Nexora.Core.Abstractions;
 using Nexora.Core.Pipeline;
 using Nexora.Data.DependencyInjection;
-using Nexora.Documents.DependencyInjection;
-using Nexora.Retrieval.DependencyInjection;
 using Nexora.Speech.DependencyInjection;
 using Serilog;
 using Serilog.Events;
@@ -65,23 +64,25 @@ public static class AppHostFactory
 
         builder.Services.AddNexoraAudio();
         builder.Services.AddNexoraSpeech();
-        builder.Services.AddNexoraDocuments();
-        builder.Services.AddNexoraRetrieval();
         builder.Services.AddNexoraAi();
 
         builder.Services.AddSingleton(new PipelineOptions());
-        builder.Services.AddSingleton<ISessionPipeline, SessionPipeline>();
+        builder.Services.AddSingleton<ISessionPipeline>(sp => new SessionPipeline(
+            sp.GetRequiredService<IVoiceActivityDetector>(),
+            sp.GetRequiredService<ITranscriber>(),
+            sp.GetRequiredService<IQuestionDetector>(),
+            contextRetriever: null,
+            sp.GetRequiredService<ILanguageModel>(),
+            sp.GetRequiredService<ISettingsRepository>(),
+            sp.GetRequiredService<PipelineOptions>()));
 
         builder.Services.AddSingleton<IUserErrorNotifier, MessageBoxErrorNotifier>();
         builder.Services.AddSingleton<IUiDispatcher, WpfUiDispatcher>();
         builder.Services.AddSingleton<IConsentDialogService, WpfConsentDialogService>();
         builder.Services.AddSingleton<IFileSaveDialogService, WpfFileSaveDialogService>();
-        builder.Services.AddSingleton<IFileOpenDialogService, WpfFileOpenDialogService>();
         builder.Services.AddSingleton<IClipboardService, WpfClipboardService>();
         builder.Services.AddSingleton<IThemeService, WpfThemeService>();
         builder.Services.AddSingleton<GlobalExceptionHandler>();
-        builder.Services.AddSingleton<ProfileViewModel>();
-        builder.Services.AddSingleton<ContextViewModel>();
         builder.Services.AddSingleton<AiAssistantViewModel>();
         builder.Services.AddSingleton<MainViewModel>();
         builder.Services.AddSingleton<MainWindow>();

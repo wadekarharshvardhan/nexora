@@ -71,24 +71,6 @@ public sealed class WpfFileSaveDialogService : IFileSaveDialogService
 }
 
 /// <summary>
-/// Opens a standard Windows Open File dialog filtered to PDF files.
-/// </summary>
-public sealed class WpfFileOpenDialogService : IFileOpenDialogService
-{
-    public string? PickPdfOpenPath(string title)
-    {
-        OpenFileDialog dialog = new()
-        {
-            Title = title,
-            DefaultExt = ".pdf",
-            Filter = "PDF documents (*.pdf)|*.pdf"
-        };
-
-        return dialog.ShowDialog() == true ? dialog.FileName : null;
-    }
-}
-
-/// <summary>
 /// Copies text onto the Windows WPF clipboard.
 /// </summary>
 public sealed class WpfClipboardService : IClipboardService
@@ -101,15 +83,20 @@ public sealed class WpfClipboardService : IClipboardService
 }
 
 /// <summary>
-/// Swaps between Dark Glass and High Contrast ResourceDictionaries in <see cref="Application.Resources"/>.
+/// Swaps between Dark Glass, Light Glass, and High Contrast ResourceDictionaries in <see cref="Application.Resources"/>.
 /// </summary>
 public sealed class WpfThemeService : IThemeService
 {
-    public bool IsHighContrast { get; private set; }
+    public AppThemeMode CurrentTheme { get; private set; } = AppThemeMode.Light;
+    public bool IsHighContrast => CurrentTheme == AppThemeMode.HighContrast;
+    public bool IsLightTheme => CurrentTheme == AppThemeMode.Light;
 
-    public void ApplyTheme(bool highContrast)
+    public void ApplyTheme(bool highContrast) =>
+        ApplyTheme(highContrast ? AppThemeMode.HighContrast : AppThemeMode.Light);
+
+    public void ApplyTheme(AppThemeMode themeMode)
     {
-        IsHighContrast = highContrast;
+        CurrentTheme = themeMode;
 
         Application? app = Application.Current;
         if (app is null)
@@ -117,9 +104,12 @@ public sealed class WpfThemeService : IThemeService
             return;
         }
 
-        string relativePath = highContrast
-            ? "Themes/HighContrastTheme.xaml"
-            : "Themes/DarkGlassTheme.xaml";
+        string relativePath = themeMode switch
+        {
+            AppThemeMode.Light => "Themes/LightGlassTheme.xaml",
+            AppThemeMode.HighContrast => "Themes/HighContrastTheme.xaml",
+            _ => "Themes/DarkGlassTheme.xaml"
+        };
 
         ResourceDictionary nextTheme = new()
         {

@@ -25,14 +25,6 @@ public interface IFileSaveDialogService
 }
 
 /// <summary>
-/// Prompts the user to pick a local PDF file to import.
-/// </summary>
-public interface IFileOpenDialogService
-{
-    string? PickPdfOpenPath(string title);
-}
-
-/// <summary>
 /// Copies generated answers to the system clipboard cleanly without coupling ViewModels to WPF Clipboard.
 /// </summary>
 public interface IClipboardService
@@ -41,10 +33,23 @@ public interface IClipboardService
 }
 
 /// <summary>
+/// Available visual theme presets for Nexora.
+/// </summary>
+public enum AppThemeMode
+{
+    Dark,
+    Light,
+    HighContrast
+}
+
+/// <summary>
 /// Switches the active application theme ResourceDictionary at runtime.
 /// </summary>
 public interface IThemeService
 {
+    AppThemeMode CurrentTheme { get; }
     bool IsHighContrast { get; }
+    bool IsLightTheme { get; }
     void ApplyTheme(bool highContrast);
+    void ApplyTheme(AppThemeMode themeMode);
 }

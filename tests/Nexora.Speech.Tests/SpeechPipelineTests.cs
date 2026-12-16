@@ -116,6 +116,10 @@ public sealed class SpeechPipelineTests
     [Theory]
     [InlineData("Tell me about the Nexora project?", true)]
     [InlineData("Walk me through how you implemented audio capture", true)]
+    [InlineData("Write binary search in JavaScript", true)]
+    [InlineData("How does async await work in C#", true)]
+    [InlineData("ho", false)]
+    [InlineData("hi?", false)]
     [InlineData("Yes I agree with that point.", false)]
     public void QuestionDetector_ShouldDistinguishQuestionsFromStatements(string utterance, bool expectedIsQuestion)
     {

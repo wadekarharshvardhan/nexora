@@ -204,6 +204,46 @@ public sealed class SessionPipelineTests
             .Which.FullText.Should().Be("Built with Channels.");
     }
 
+    [Fact]
+    public async Task SubmitQuestionAsync_WhenLanguageModelTimesOut_ShouldEmitPipelineErrorEvent()
+    {
+        IContextRetriever retriever = Substitute.For<IContextRetriever>();
+        retriever.RetrieveAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new RetrievalResult(
+                "What is DOCTYPE?",
+                new QuestionClassification(QuestionCategory.Technical, 0.8, ["doctype"]),
+                [],
+                UsedVectorSearch: false));
+
+        ILanguageModel llm = Substitute.For<ILanguageModel>();
+        llm.StreamAnswerAsync(Arg.Any<LanguageModelRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ThrowTimeoutStream());
+
+        await using SessionPipeline pipeline = CreatePipeline(retriever: retriever, llm: llm);
+        await pipeline.StartAsync();
+
+        await pipeline.SubmitQuestionAsync("What is DOCTYPE?", AssistantMode.Answer);
+        await pipeline.StopAsync(waitForDrain: true);
+
+        List<PipelineUiEvent> events = [];
+        while (pipeline.UiEvents.TryRead(out PipelineUiEvent? ev))
+        {
+            events.Add(ev);
+        }
+
+        events.OfType<PipelineErrorUiEvent>().Should().ContainSingle()
+            .Which.Message.Should().Contain("timed out");
+    }
+
+    private static async IAsyncEnumerable<string> ThrowTimeoutStream()
+    {
+        await Task.Yield();
+        throw new TimeoutException("Local Ollama timed out waiting for response.");
+#pragma warning disable CS0162 // Required for iterator return type
+        yield break;
+#pragma warning restore CS0162
+    }
+
     private static async IAsyncEnumerable<TranscriptUpdate> EmitFinalTranscript(SpeechSegment seg)
     {
         await Task.Yield();
