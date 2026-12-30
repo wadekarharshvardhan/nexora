@@ -73,6 +73,65 @@ public sealed class AiAssistantViewModelTests
         vm.CitedSources.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task SaveSettings_WithOpenRouterSelectedAndApiKey_ShouldPersistAndClearPlaintextInput()
+    {
+        IAiSettingsService aiSettings = Substitute.For<IAiSettingsService>();
+        ILanguageModel languageModel = Substitute.For<ILanguageModel>();
+
+        aiSettings.HasOpenRouterApiKeyAsync(Arg.Any<CancellationToken>()).Returns(true);
+
+        AiAssistantViewModel vm = new(
+            aiSettings,
+            languageModel,
+            new ImmediateDispatcher(),
+            NullLogger<AiAssistantViewModel>.Instance)
+        {
+            IsOpenRouterSelected = true,
+            OpenRouterModel = "liquid/lfm-3-1.7b:free",
+            OpenRouterApiKeyInput = "sk-or-v1-secret-abc",
+            AllowCloudInference = true
+        };
+
+        await vm.SaveSettingsCommand.ExecuteAsync(null);
+
+        vm.OpenRouterApiKeyInput.Should().BeEmpty();
+        vm.HasSavedOpenRouterKey.Should().BeTrue();
+        await aiSettings.Received(1).SaveOpenRouterApiKeyAsync("sk-or-v1-secret-abc", Arg.Any<CancellationToken>());
+        await aiSettings.Received(1).SaveSettingsAsync(
+            Arg.Is<AiProviderSettings>(s =>
+                s.ActiveProvider == LlmProviderKind.OpenRouter &&
+                s.OpenRouterModel == "liquid/lfm-3-1.7b:free" &&
+                s.AllowCloudInference),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CustomSystemPrompt_ShouldSaveAndResetToDefaultPythonContext()
+    {
+        IAiSettingsService aiSettings = Substitute.For<IAiSettingsService>();
+        ILanguageModel languageModel = Substitute.For<ILanguageModel>();
+
+        AiAssistantViewModel vm = new(
+            aiSettings,
+            languageModel,
+            new ImmediateDispatcher(),
+            NullLogger<AiAssistantViewModel>.Instance);
+
+        vm.CustomSystemPrompt.Should().Contain("Python");
+        vm.CustomSystemPrompt.Should().Contain("O(n)");
+
+        vm.CustomSystemPrompt = "Custom short Python context";
+        await vm.SaveSettingsCommand.ExecuteAsync(null);
+
+        await aiSettings.Received(1).SaveSettingsAsync(
+            Arg.Is<AiProviderSettings>(s => s.CustomSystemPrompt == "Custom short Python context"),
+            Arg.Any<CancellationToken>());
+
+        vm.ResetDefaultContextCommand.Execute(null);
+        vm.CustomSystemPrompt.Should().Be(AiProviderSettings.DefaultSystemContext);
+    }
+
     private static async IAsyncEnumerable<string> StreamTokens(params string[] tokens)
     {
         foreach (string token in tokens)

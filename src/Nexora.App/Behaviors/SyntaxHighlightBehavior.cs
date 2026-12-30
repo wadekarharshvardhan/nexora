@@ -56,6 +56,12 @@ public static class SyntaxHighlightBehavior
         obj.SetValue(LanguageProperty, value);
     }
 
+    private static readonly DependencyProperty LastRenderedSignatureProperty = DependencyProperty.RegisterAttached(
+        "LastRenderedSignature",
+        typeof(string),
+        typeof(SyntaxHighlightBehavior),
+        new PropertyMetadata(null));
+
     private static void OnCodePropertyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not RichTextBox richTextBox)
@@ -65,18 +71,35 @@ public static class SyntaxHighlightBehavior
 
         string? code = GetCodeText(richTextBox);
         string? language = GetLanguage(richTextBox);
-
-        FlowDocument document = new()
+        string signature = $"{language}\u0000{code}";
+        if (string.Equals((string?)richTextBox.GetValue(LastRenderedSignatureProperty), signature, StringComparison.Ordinal))
         {
-            PagePadding = new Thickness(0),
-            PageWidth = 4000
-        };
+            return;
+        }
 
-        Paragraph paragraph = new()
+        richTextBox.SetValue(LastRenderedSignatureProperty, signature);
+
+        Paragraph paragraph;
+        if (richTextBox.Document is { Blocks.FirstBlock: Paragraph existingParagraph })
         {
-            Margin = new Thickness(0),
-            LineHeight = 20
-        };
+            existingParagraph.Inlines.Clear();
+            paragraph = existingParagraph;
+        }
+        else
+        {
+            FlowDocument document = new()
+            {
+                PagePadding = new Thickness(0),
+                PageWidth = 4000
+            };
+            paragraph = new Paragraph
+            {
+                Margin = new Thickness(0),
+                LineHeight = 20
+            };
+            document.Blocks.Add(paragraph);
+            richTextBox.Document = document;
+        }
 
         foreach (CodeToken token in CodeSyntaxHighlighter.Tokenize(code, language))
         {
@@ -86,9 +109,6 @@ public static class SyntaxHighlightBehavior
             };
             paragraph.Inlines.Add(run);
         }
-
-        document.Blocks.Add(paragraph);
-        richTextBox.Document = document;
     }
 
     private static Brush ResolveBrush(CodeTokenKind kind) => kind switch

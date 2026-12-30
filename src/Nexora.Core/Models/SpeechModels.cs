@@ -18,7 +18,8 @@ public sealed record SpeechSegment(
     ReadOnlyMemory<byte> Pcm16Bytes,
     TimeSpan StartOffset,
     TimeSpan EndOffset,
-    DateTimeOffset StartedAtUtc);
+    DateTimeOffset StartedAtUtc,
+    bool IsPartialSnapshot = false);
 
 /// <summary>
 /// Event arguments emitted when speech onset is detected on a stream.

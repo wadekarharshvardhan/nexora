@@ -23,6 +23,8 @@ logs/
 *.db
 *.db-shm
 *.db-wal
+appsettings.Local.json
+.env
 
 ## OS Files
 Thumbs.db

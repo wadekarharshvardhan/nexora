@@ -224,6 +224,188 @@ public sealed class AiProviderTests
         await act.Should().ThrowAsync<TimeoutException>().WithMessage("*timed out*");
     }
 
+    [Fact]
+    public async Task AiSettingsService_ShouldProtectOpenRouterKeyWithDpapi()
+    {
+        Dictionary<string, string> store = [];
+        ISettingsRepository repo = Substitute.For<ISettingsRepository>();
+        repo.SetSettingAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                store[call.ArgAt<string>(0)] = call.ArgAt<string>(1);
+                return Task.CompletedTask;
+            });
+        repo.GetSettingAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => store.TryGetValue(call.ArgAt<string>(0), out string? val) ? val : null);
+
+        AiSettingsService service = new(repo, new DpapiSecretProtector());
+        const string secretKey = "sk-or-v1-test-openrouter-secret";
+
+        await service.SaveOpenRouterApiKeyAsync(secretKey);
+
+        store[AiSettingsService.OpenRouterApiKeySettingKey].Should().NotContain(secretKey);
+        (await service.GetOpenRouterApiKeyAsync()).Should().Be(secretKey);
+        (await service.HasOpenRouterApiKeyAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AiSettingsService_ShouldReadKeyFromLocalConfigFallback()
+    {
+        ISettingsRepository repo = Substitute.For<ISettingsRepository>();
+        string localCfg = Path.Combine(Path.GetTempPath(), $"nexora-local-cfg-{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(localCfg, """{"Nexora":{"OpenRouterApiKey":"sk-or-v1-local-fallback"}}""");
+
+        try
+        {
+            AiSettingsService service = new(repo, new DpapiSecretProtector(), localCfg);
+            (await service.GetOpenRouterApiKeyAsync()).Should().Be("sk-or-v1-local-fallback");
+            (await service.HasOpenRouterApiKeyAsync()).Should().BeTrue();
+        }
+        finally
+        {
+            File.Delete(localCfg);
+        }
+    }
+
+    [Fact]
+    public async Task AiSettingsService_WhenCustomSystemPromptUnset_ShouldLoadCandidateContextFromLocalConfig()
+    {
+        ISettingsRepository repo = Substitute.For<ISettingsRepository>();
+        string localCfg = Path.Combine(Path.GetTempPath(), $"nexora-local-ctx-{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(localCfg, """{"Nexora":{"CandidateContext":"Built 8D Aura with C# WPF."}}""");
+
+        try
+        {
+            AiSettingsService service = new(repo, new DpapiSecretProtector(), localCfg);
+            AiProviderSettings settings = await service.GetSettingsAsync();
+            settings.CustomSystemPrompt.Should().Be("Built 8D Aura with C# WPF.");
+        }
+        finally
+        {
+            File.Delete(localCfg);
+        }
+    }
+
+    [Fact]
+    public async Task OpenRouterLanguageModel_WhenEnabledAndKeyProvided_ShouldStreamLfmAndSendHeaders()
+    {
+        IAiSettingsService settings = Substitute.For<IAiSettingsService>();
+        settings.GetSettingsAsync(Arg.Any<CancellationToken>())
+            .Returns(new AiProviderSettings(
+                ActiveProvider: LlmProviderKind.OpenRouter,
+                OpenRouterModel: "liquid/lfm-3-1.7b:free",
+                AllowCloudInference: true));
+        settings.GetOpenRouterApiKeyAsync(Arg.Any<CancellationToken>()).Returns("sk-or-v1-live");
+
+        string? capturedAuth = null;
+        string? capturedReferer = null;
+        string? capturedBody = null;
+        Uri? capturedUri = null;
+
+        const string sseBody = """
+            data: {"choices":[{"delta":{"content":"There are "}}]}
+
+            data: {"choices":[{"delta":{"content":"3 r's."}}]}
+
+            data: {"choices":[],"usage":{"completion_tokens_details":{"reasoning_tokens":0}}}
+
+            data: [DONE]
+
+            """;
+
+        using HttpClient httpClient = new(new AsyncStubHttpMessageHandler(async (req, ct) =>
+        {
+            capturedUri = req.RequestUri;
+            capturedAuth = req.Headers.Authorization?.ToString();
+            capturedReferer = req.Headers.TryGetValues("HTTP-Referer", out IEnumerable<string>? values)
+                ? values.FirstOrDefault()
+                : null;
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(sseBody, Encoding.UTF8, "text/event-stream")
+            };
+        }));
+
+        using OpenRouterLanguageModel model = new(settings, NullLogger<OpenRouterLanguageModel>.Instance, httpClient);
+        LanguageModelResponse response = await model.GenerateAnswerAsync(CreateSampleRequest());
+
+        capturedUri.Should().Be(new Uri("https://openrouter.ai/api/v1/chat/completions"));
+        capturedAuth.Should().Be("Bearer sk-or-v1-live");
+        capturedReferer.Should().NotBeNullOrWhiteSpace();
+        capturedBody.Should().Contain("liquid/lfm-3-1.7b:free");
+        response.Provider.Should().Be(LlmProviderKind.OpenRouter);
+        response.ModelName.Should().Be("liquid/lfm-3-1.7b:free");
+        response.AnswerText.Should().Be("There are 3 r's.");
+    }
+
+    [Fact]
+    public async Task RoutingLanguageModel_ShouldRouteToOpenRouterWhenSelectedWithoutOllama()
+    {
+        IAiSettingsService settings = Substitute.For<IAiSettingsService>();
+        settings.GetSettingsAsync(Arg.Any<CancellationToken>())
+            .Returns(new AiProviderSettings(ActiveProvider: LlmProviderKind.OpenRouter, AllowCloudInference: true));
+        settings.GetOpenRouterApiKeyAsync(Arg.Any<CancellationToken>()).Returns("sk-or-v1-route");
+
+        using HttpClient offlineOllamaClient = new(new StubHttpMessageHandler(_ => throw new HttpRequestException("Ollama not running")));
+        using OllamaChatLanguageModel ollama = new(settings, NullLogger<OllamaChatLanguageModel>.Instance, offlineOllamaClient);
+
+        using HttpClient unusedGroq = new(new StubHttpMessageHandler(_ => throw new HttpRequestException("Groq unused")));
+        using GroqLanguageModel groq = new(settings, NullLogger<GroqLanguageModel>.Instance, unusedGroq);
+
+        const string sseBody = "data: {\"choices\":[{\"delta\":{\"content\":\"OpenRouter LFM3 reply.\"}}]}\n\ndata: [DONE]\n";
+        using HttpClient openRouterClient = new(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sseBody, Encoding.UTF8, "text/event-stream")
+        }));
+        using OpenRouterLanguageModel openRouter = new(settings, NullLogger<OpenRouterLanguageModel>.Instance, openRouterClient);
+
+        RoutingLanguageModel router = new(settings, ollama, groq, openRouter);
+        LanguageModelResponse response = await router.GenerateAnswerAsync(CreateSampleRequest());
+
+        response.Provider.Should().Be(LlmProviderKind.OpenRouter);
+        response.AnswerText.Should().Be("OpenRouter LFM3 reply.");
+    }
+
+    [Fact]
+    public void GroundedPromptBuilder_ShouldUseDefaultPythonLinearComplexityContextAndAllowOverride()
+    {
+        LanguageModelRequest request = CreateSampleRequest();
+
+        (string defaultSystem, _) = GroundedPromptBuilder.Build(request);
+        defaultSystem.Should().Contain("Python");
+        defaultSystem.Should().Contain("O(n)");
+        defaultSystem.Should().Contain("LONG OR NOISY SPOKEN QUESTIONS");
+        defaultSystem.Should().Contain("Direct Text Answer First");
+        defaultSystem.Should().Contain("Further Interview-Ready Points");
+
+        (string customSystem, _) = GroundedPromptBuilder.Build(request, "Built Kisan Vakil with Redis queues.");
+        customSystem.Should().Contain("Built Kisan Vakil with Redis queues.");
+        customSystem.Should().Contain("STAR structure");
+        customSystem.Should().Contain("NEVER invent");
+    }
+
+    [Fact]
+    public async Task OpenRouterLanguageModel_WhenSseStreamContainsErrorChunk_ShouldThrowClearMessage()
+    {
+        IAiSettingsService settings = Substitute.For<IAiSettingsService>();
+        settings.GetSettingsAsync(Arg.Any<CancellationToken>())
+            .Returns(new AiProviderSettings(ActiveProvider: LlmProviderKind.OpenRouter, AllowCloudInference: true));
+        settings.GetOpenRouterApiKeyAsync(Arg.Any<CancellationToken>()).Returns("sk-or-v1-test");
+
+        const string sseErrorBody = "data: {\"error\":{\"message\":\"Provider rate limit reached\"}}\n\n";
+        using HttpClient httpClient = new(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sseErrorBody, Encoding.UTF8, "text/event-stream")
+        }));
+        using OpenRouterLanguageModel model = new(settings, NullLogger<OpenRouterLanguageModel>.Instance, httpClient);
+
+        Func<Task> act = async () => await model.GenerateAnswerAsync(CreateSampleRequest());
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Provider rate limit reached*");
+    }
+
     private sealed class AsyncStubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;

@@ -4,9 +4,11 @@ using System.Security.Cryptography;
 using FluentAssertions;
 using Nexora.Core.Abstractions;
 using Nexora.Core.Models;
+using Nexora.Speech.Configuration;
 using Nexora.Speech.Evaluation;
 using Nexora.Speech.Models;
 using Nexora.Speech.Questions;
+using Nexora.Speech.Transcription;
 using Nexora.Speech.Vad;
 
 namespace Nexora.Speech.Tests;
@@ -56,6 +58,75 @@ public sealed class SpeechPipelineTests
         short firstPreservedTag = BinaryPrimitives.ReadInt16LittleEndian(segment.Pcm16Bytes.Span);
         firstPreservedTag.Should().Be(8); // frameIndex 7 -> tag 8
         segment.Pcm16Bytes.Length.Should().Be((13 + 5 + 10 + 5 + 25) * SileroVoiceActivityDetector.FrameBytes);
+    }
+
+    [Fact]
+    public void SileroVad_ShouldTrackMultipleConsecutiveSystemAudioUtterancesAcrossSilence()
+    {
+        Queue<float> probabilities = new(
+            Enumerable.Repeat(0.05f, 5)
+                .Concat(Enumerable.Repeat(0.90f, 8))
+                .Concat(Enumerable.Repeat(0.05f, 12))
+                .Concat(Enumerable.Repeat(0.92f, 8))
+                .Concat(Enumerable.Repeat(0.05f, 12)));
+
+        FakeVadEngine fakeEngine = new(probabilities);
+        using SileroVoiceActivityDetector vad = new(
+            () => fakeEngine,
+            speechThreshold: 0.5f,
+            preRollFrames: 4,
+            hangoverFrames: 10,
+            partialIntervalFrames: 0,
+            maxSegmentFrames: 250);
+
+        List<SpeechStartedEventArgs> started = [];
+        List<SpeechEndedEventArgs> ended = [];
+        vad.SpeechStarted += (_, e) => started.Add(e);
+        vad.SpeechEnded += (_, e) => ended.Add(e);
+
+        byte[] frameBytes = new byte[SileroVoiceActivityDetector.FrameBytes];
+        for (int i = 0; i < 45; i++)
+        {
+            vad.ProcessAudio(AudioSourceKind.SystemAudio, frameBytes, DateTimeOffset.UtcNow);
+        }
+
+        started.Should().HaveCount(2);
+        ended.Should().HaveCount(2);
+        ended.Should().OnlyContain(e => e.Segment.Source == AudioSourceKind.SystemAudio);
+        ended[0].Segment.SegmentId.Should().NotBe(ended[1].Segment.SegmentId);
+    }
+
+    [Fact]
+    public void SileroVad_ShouldEmitPartialSnapshotsDuringSpeechAndSplitAtMaxSegmentFrames()
+    {
+        Queue<float> probabilities = new(
+            Enumerable.Repeat(0.05f, 4)
+                .Concat(Enumerable.Repeat(0.92f, 40))
+                .Concat(Enumerable.Repeat(0.05f, 12)));
+
+        FakeVadEngine fakeEngine = new(probabilities);
+        using SileroVoiceActivityDetector vad = new(
+            () => fakeEngine,
+            speechThreshold: 0.5f,
+            preRollFrames: 4,
+            hangoverFrames: 10,
+            partialIntervalFrames: 10,
+            maxSegmentFrames: 25);
+
+        List<SpeechEndedEventArgs> snapshots = [];
+        List<SpeechEndedEventArgs> ended = [];
+        vad.SpeechSnapshotReady += (_, e) => snapshots.Add(e);
+        vad.SpeechEnded += (_, e) => ended.Add(e);
+
+        byte[] frameBytes = new byte[SileroVoiceActivityDetector.FrameBytes];
+        for (int i = 0; i < 56; i++)
+        {
+            vad.ProcessAudio(AudioSourceKind.SystemAudio, frameBytes, DateTimeOffset.UtcNow);
+        }
+
+        snapshots.Should().NotBeEmpty();
+        ended.Should().HaveCount(2);
+        snapshots[0].Segment.SegmentId.Should().Be(ended[0].Segment.SegmentId);
     }
 
     [Fact]
@@ -121,12 +192,89 @@ public sealed class SpeechPipelineTests
     [InlineData("ho", false)]
     [InlineData("hi?", false)]
     [InlineData("Yes I agree with that point.", false)]
+    [InlineData("Yeah, you are telling about lists in Python, right?", false)]
     public void QuestionDetector_ShouldDistinguishQuestionsFromStatements(string utterance, bool expectedIsQuestion)
     {
         RuleBasedQuestionDetector detector = new();
         QuestionDetectionResult result = detector.Detect(utterance);
 
         result.IsQuestion.Should().Be(expectedIsQuestion);
+    }
+
+    [Fact]
+    public void SileroVad_ShouldTriggerOnSoftAccentSpeechAndHoldThroughDippingSyllables()
+    {
+        // Soft onset (0.22f >= 0.20f) followed by soft dipping syllables (0.12f >= 0.10f exit threshold),
+        // then true silence (0.04f < 0.10f) for full default hangover.
+        Queue<float> probabilities = new(
+            Enumerable.Repeat(0.04f, 6)
+                .Concat(Enumerable.Repeat(0.22f, 2))
+                .Concat(Enumerable.Repeat(0.12f, 25))
+                .Concat(Enumerable.Repeat(0.04f, 22)));
+
+        FakeVadEngine fakeEngine = new(probabilities);
+        using SileroVoiceActivityDetector vad = new(
+            () => fakeEngine,
+            speechThreshold: SileroVoiceActivityDetector.DefaultSpeechThreshold,
+            preRollFrames: 6,
+            hangoverFrames: 20,
+            partialIntervalFrames: 0,
+            maxSegmentFrames: 250);
+
+        List<SpeechEndedEventArgs> ended = [];
+        vad.SpeechEnded += (_, e) => ended.Add(e);
+
+        byte[] frameBytes = new byte[SileroVoiceActivityDetector.FrameBytes];
+        for (int i = 0; i < 55; i++)
+        {
+            vad.ProcessAudio(AudioSourceKind.SystemAudio, frameBytes, DateTimeOffset.UtcNow);
+        }
+
+        // The 25 dipping frames (0.12f >= 0.10f exit threshold) must NOT trip the 20-frame hangover early.
+        ended.Should().ContainSingle();
+        ended[0].Segment.Pcm16Bytes.Length.Should().Be((6 + 2 + 25 + 20) * SileroVoiceActivityDetector.FrameBytes);
+    }
+
+    [Fact]
+    public void WhisperTranscriber_ConvertPcm16ToFloat_ShouldBoostQuietSpeechWithoutBoostingSilenceFloor()
+    {
+        byte[] quietSpeechBytes = new byte[4];
+        BinaryPrimitives.WriteInt16LittleEndian(quietSpeechBytes.AsSpan(0, 2), 1638); // ~0.05 amplitude
+        BinaryPrimitives.WriteInt16LittleEndian(quietSpeechBytes.AsSpan(2, 2), -1638);
+
+        float[] boosted = WhisperTranscriber.ConvertPcm16ToFloat(quietSpeechBytes);
+        boosted[0].Should().BeGreaterThan(0.35f);
+
+        byte[] silenceBytes = new byte[4];
+        BinaryPrimitives.WriteInt16LittleEndian(silenceBytes.AsSpan(0, 2), 50); // ~0.0015 noise floor
+        BinaryPrimitives.WriteInt16LittleEndian(silenceBytes.AsSpan(2, 2), -50);
+
+        float[] silence = WhisperTranscriber.ConvertPcm16ToFloat(silenceBytes);
+        silence[0].Should().BeLessThan(0.01f);
+    }
+
+    [Fact]
+    public void SpeechModelOptions_ShouldPreferHigherAccuracyOrMultilingualModelWhenInstalled()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "NexoraModelPrefTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tempDir, "ggml-tiny.en.bin"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(tempDir, "ggml-base.bin"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(tempDir, "ggml-large-v3-turbo-q5_0.bin"), [1, 2, 3]);
+
+            SpeechModelOptions options = new() { ModelsDirectory = tempDir };
+            Path.GetFileName(options.ResolvedWhisperPath).Should().Be("ggml-large-v3-turbo-q5_0.bin");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 
     private sealed class FakeVadEngine : ISileroVadEngine

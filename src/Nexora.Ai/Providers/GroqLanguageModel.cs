@@ -1,15 +1,9 @@
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Nexora.Ai.Prompts;
-using Nexora.Ai.Resilience;
 using Nexora.Core.Abstractions;
 using Nexora.Core.Models;
-using Polly;
 
 namespace Nexora.Ai.Providers;
 
@@ -17,13 +11,12 @@ namespace Nexora.Ai.Providers;
 /// Direct Groq OpenAI-compatible language model provider requiring no local Ollama installation.
 /// Enforces explicit user cloud opt-in and user-provided Groq API key before sending any data.
 /// </summary>
-public sealed partial class GroqLanguageModel : ILanguageModel, IDisposable
+public sealed class GroqLanguageModel : ILanguageModel, IDisposable
 {
     private readonly IAiSettingsService _settingsService;
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
     private readonly ILogger<GroqLanguageModel> _logger;
-    private readonly ResiliencePipeline<HttpResponseMessage> _retryPipeline = HttpRetryPolicies.CreateHttpRetryPipeline();
 
     public GroqLanguageModel(
         IAiSettingsService settingsService,
@@ -54,56 +47,22 @@ public sealed partial class GroqLanguageModel : ILanguageModel, IDisposable
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             throw new InvalidOperationException(
-                "No Groq API key is configured. Add your Groq API key in AI Settings (or set GROQ_API_KEY).");
+                "No Groq API key is configured. Add your Groq API key in Setup -> AI (or set GROQ_API_KEY).");
         }
 
-        (string systemPrompt, string userPrompt) = GroundedPromptBuilder.Build(request);
-
-        Uri endpoint = new(new Uri(EnsureTrailingSlash(settings.GroqBaseUrl)), "chat/completions");
-        GroqChatRequest payload = new(
+        await foreach (string token in OpenAiCompatibleChatClient.StreamChatCompletionsAsync(
+            _httpClient,
+            _logger,
+            "Groq",
+            settings.GroqBaseUrl,
             settings.GroqModel,
-            Temperature: 0.2,
-            Stream: true,
-            Messages:
-            [
-                new GroqMessage("system", systemPrompt),
-                new GroqMessage("user", userPrompt)
-            ]);
-
-        using HttpResponseMessage response = await SendWithRetryAsync(endpoint, apiKey, payload, cancellationToken).ConfigureAwait(false);
-        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using StreamReader reader = new(stream);
-
-        while (!cancellationToken.IsCancellationRequested)
+            apiKey,
+            request,
+            extraHeaders: null,
+            settings.CustomSystemPrompt,
+            cancellationToken).ConfigureAwait(false))
         {
-            string? line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-            if (line is null)
-            {
-                break;
-            }
-
-            if (!line.StartsWith("data:", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            string data = line["data:".Length..].Trim();
-            if (data.Length == 0)
-            {
-                continue;
-            }
-
-            if (string.Equals(data, "[DONE]", StringComparison.Ordinal))
-            {
-                break;
-            }
-
-            GroqStreamChunk? chunk = JsonSerializer.Deserialize<GroqStreamChunk>(data);
-            string? token = chunk?.Choices is { Count: > 0 } ? chunk.Choices[0].Delta?.Content : null;
-            if (!string.IsNullOrEmpty(token))
-            {
-                yield return token;
-            }
+            yield return token;
         }
     }
 
@@ -132,56 +91,6 @@ public sealed partial class GroqLanguageModel : ILanguageModel, IDisposable
             missingInfo);
     }
 
-    private async Task<HttpResponseMessage> SendWithRetryAsync(
-        Uri endpoint,
-        string apiKey,
-        GroqChatRequest payload,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            HttpResponseMessage response = await _retryPipeline.ExecuteAsync(
-                async ct =>
-                {
-                    using HttpRequestMessage httpRequest = new(HttpMethod.Post, endpoint)
-                    {
-                        Content = JsonContent.Create(payload)
-                    };
-                    httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-                    return await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                },
-                cancellationToken).ConfigureAwait(false);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                int statusCode = (int)response.StatusCode;
-                response.Dispose();
-                LogGroqHttpError(_logger, statusCode);
-
-                string detail = statusCode == 401
-                    ? "Groq rejected the API key (HTTP 401). Check your Groq API key in AI Settings."
-                    : $"Groq API returned HTTP {statusCode}.";
-                throw new InvalidOperationException(detail);
-            }
-
-            return response;
-        }
-        catch (HttpRequestException ex)
-        {
-            LogGroqNetworkError(_logger, ex.Message);
-            throw new InvalidOperationException("Unable to reach Groq API. Check your internet connection.", ex);
-        }
-    }
-
-    private static string EnsureTrailingSlash(string url) =>
-        url.EndsWith('/') ? url : $"{url}/";
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Groq API returned HTTP {StatusCode}.")]
-    private static partial void LogGroqHttpError(ILogger logger, int statusCode);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Groq API network request failed: {Reason}")]
-    private static partial void LogGroqNetworkError(ILogger logger, string reason);
-
     public void Dispose()
     {
         if (_ownsHttpClient)
@@ -189,23 +98,4 @@ public sealed partial class GroqLanguageModel : ILanguageModel, IDisposable
             _httpClient.Dispose();
         }
     }
-
-    private sealed record GroqMessage(
-        [property: JsonPropertyName("role")] string Role,
-        [property: JsonPropertyName("content")] string Content);
-
-    private sealed record GroqChatRequest(
-        [property: JsonPropertyName("model")] string Model,
-        [property: JsonPropertyName("temperature")] double Temperature,
-        [property: JsonPropertyName("stream")] bool Stream,
-        [property: JsonPropertyName("messages")] IReadOnlyList<GroqMessage> Messages);
-
-    private sealed record GroqDelta(
-        [property: JsonPropertyName("content")] string? Content);
-
-    private sealed record GroqChoice(
-        [property: JsonPropertyName("delta")] GroqDelta? Delta);
-
-    private sealed record GroqStreamChunk(
-        [property: JsonPropertyName("choices")] IReadOnlyList<GroqChoice>? Choices);
 }

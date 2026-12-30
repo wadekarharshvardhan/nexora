@@ -20,10 +20,13 @@ public sealed class SystemAudioSource : WasapiAudioSourceBase
 
     public override AudioSourceKind SourceKind => AudioSourceKind.SystemAudio;
     protected override DataFlow EndpointFlow => DataFlow.Render;
+    protected override bool EmitSilenceWhenIdle => true;
 
     protected override WasapiRecorder BuildRecorder(MMDevice device) =>
         new WasapiRecorderBuilder()
             .WithDevice(device)
             .WithLoopbackCapture()
+            .WithPollingSync()
+            .WithBufferLength(20)
             .Build();
 }

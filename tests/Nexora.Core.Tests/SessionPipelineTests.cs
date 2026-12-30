@@ -89,6 +89,61 @@ public sealed class SessionPipelineTests
     }
 
     [Fact]
+    public async Task SttStage_ShouldEmitPartialUpdatesWithoutSendingPartialsToQuestionDetector()
+    {
+        ManualVad vad = new();
+        IQuestionDetector detector = Substitute.For<IQuestionDetector>();
+        detector.Detect(Arg.Any<string>()).Returns(new QuestionDetectionResult(false, string.Empty, 0));
+
+        ITranscriber transcriber = Substitute.For<ITranscriber>();
+        transcriber.IsModelConfigured.Returns(true);
+        transcriber.TranscribeSegmentAsync(Arg.Any<SpeechSegment>(), Arg.Any<CancellationToken>())
+            .Returns(call => StreamSingle(call.ArgAt<SpeechSegment>(0), call.ArgAt<CancellationToken>(1)));
+
+        async IAsyncEnumerable<TranscriptUpdate> StreamSingle(SpeechSegment segment, [EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield return new TranscriptUpdate(
+                segment.SegmentId,
+                segment.Source,
+                segment.Pcm16Bytes.Length > 80 ? "Final question text" : "Partial text",
+                IsFinal: true,
+                segment.StartOffset,
+                segment.EndOffset,
+                segment.StartedAtUtc,
+                new SpeakerDiarizationHint(null, null));
+        }
+
+        await using SessionPipeline pipeline = CreatePipeline(vad: vad, transcriber: transcriber, detector: detector);
+        await pipeline.StartAsync();
+
+        Guid segmentId = Guid.NewGuid();
+        vad.EmitSnapshot(segmentId, AudioSourceKind.SystemAudio, 64);
+
+        List<TranscriptUpdate> partialUpdates = [];
+        using CancellationTokenSource waitCts = new(TimeSpan.FromSeconds(2));
+        await foreach (PipelineUiEvent uiEvent in pipeline.UiEvents.ReadAllAsync(waitCts.Token))
+        {
+            if (uiEvent is TranscriptUiEvent t && t.Update.SegmentId == segmentId)
+            {
+                partialUpdates.Add(t.Update);
+                if (partialUpdates.Count == 1)
+                {
+                    break;
+                }
+            }
+        }
+
+        partialUpdates.Should().ContainSingle(u => !u.IsFinal && u.Text == "Partial text");
+        detector.DidNotReceive().Detect(Arg.Any<string>());
+
+        vad.EmitFinalSegment(segmentId, AudioSourceKind.SystemAudio, 128);
+        await pipeline.StopAsync(waitForDrain: true);
+
+        detector.Received(1).Detect("Final question text");
+    }
+
+    [Fact]
     public async Task AiStage_WhenNewQuestionArrives_ShouldCancelPreviousJobAndLimitConcurrencyWithSemaphore()
     {
         TaskCompletionSource firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -154,6 +209,173 @@ public sealed class SessionPipelineTests
         Volatile.Read(ref firstWasCancelled).Should().Be(1);
         maxConcurrentLlmJobs.Should().Be(1);
         completedQuestions.Should().Equal("Second question?");
+    }
+
+    [Fact]
+    public async Task AiStage_WhenLanguageModelThrowsUnexpectedException_ShouldEmitErrorAndStayAliveForNextQuestion()
+    {
+        int callCount = 0;
+        ILanguageModel llm = Substitute.For<ILanguageModel>();
+        llm.StreamAnswerAsync(Arg.Any<LanguageModelRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => StreamFailureThenSuccess(call.ArgAt<LanguageModelRequest>(0)));
+
+        async IAsyncEnumerable<string> StreamFailureThenSuccess(LanguageModelRequest req)
+        {
+            int attempt = Interlocked.Increment(ref callCount);
+            await Task.Yield();
+            if (attempt == 1)
+            {
+                throw new IOException("Transient socket failure");
+            }
+
+            yield return $"Answer for {req.Question}";
+        }
+
+        await using SessionPipeline pipeline = CreatePipeline(llm: llm);
+        await pipeline.StartAsync();
+
+        await pipeline.SubmitQuestionAsync("First failing question?", AssistantMode.Answer);
+
+        List<PipelineUiEvent> events = [];
+        using (CancellationTokenSource waitCts = new(TimeSpan.FromSeconds(2)))
+        {
+            await foreach (PipelineUiEvent ev in pipeline.UiEvents.ReadAllAsync(waitCts.Token))
+            {
+                events.Add(ev);
+                if (ev is PipelineErrorUiEvent { Stage: "AI" })
+                {
+                    break;
+                }
+            }
+        }
+
+        await pipeline.SubmitQuestionAsync("Second working question?", AssistantMode.Answer);
+        await pipeline.StopAsync(waitForDrain: true);
+
+        while (pipeline.UiEvents.TryRead(out PipelineUiEvent? ev))
+        {
+            events.Add(ev);
+        }
+
+        events.OfType<PipelineErrorUiEvent>().Should().Contain(e => e.Stage == "AI" && e.Message.Contains("Transient socket failure"));
+        events.OfType<AnswerCompletedUiEvent>().Should().ContainSingle(e => e.FullText == "Answer for Second working question?");
+    }
+
+    [Fact]
+    public async Task QuestionDetectorStage_ShouldCombinePrecedingContextSentencesIntoLongQuestionBeforeAi()
+    {
+        ManualVad vad = new();
+        IQuestionDetector detector = Substitute.For<IQuestionDetector>();
+        detector.Detect("Suppose we have a distributed cache with 10k RPS.")
+            .Returns(new QuestionDetectionResult(false, string.Empty, 0.1));
+        detector.Detect("How do you keep data consistent if one node crashes?")
+            .Returns(new QuestionDetectionResult(true, "How do you keep data consistent if one node crashes?", 0.9));
+
+        int callIndex = 0;
+        ITranscriber transcriber = Substitute.For<ITranscriber>();
+        transcriber.IsModelConfigured.Returns(true);
+        transcriber.TranscribeSegmentAsync(Arg.Any<SpeechSegment>(), Arg.Any<CancellationToken>())
+            .Returns(call => StreamSegmentText(call.ArgAt<SpeechSegment>(0)));
+
+        async IAsyncEnumerable<TranscriptUpdate> StreamSegmentText(SpeechSegment seg)
+        {
+            await Task.Yield();
+            int index = Interlocked.Increment(ref callIndex);
+            string text = index == 1
+                ? "Suppose we have a distributed cache with 10k RPS."
+                : "How do you keep data consistent if one node crashes?";
+            yield return new TranscriptUpdate(
+                seg.SegmentId,
+                seg.Source,
+                text,
+                IsFinal: true,
+                seg.StartOffset,
+                seg.EndOffset,
+                seg.StartedAtUtc,
+                new SpeakerDiarizationHint(null, null));
+        }
+
+        string? capturedQuestion = null;
+        ILanguageModel llm = Substitute.For<ILanguageModel>();
+        llm.StreamAnswerAsync(Arg.Any<LanguageModelRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                capturedQuestion = call.ArgAt<LanguageModelRequest>(0).Question;
+                return EmitTokens("Use replication and quorum writes.");
+            });
+
+        await using SessionPipeline pipeline = CreatePipeline(
+            vad: vad,
+            transcriber: transcriber,
+            detector: detector,
+            llm: llm);
+        await pipeline.StartAsync();
+
+        vad.EmitSegment(AudioSourceKind.SystemAudio, "context");
+        vad.EmitSegment(AudioSourceKind.SystemAudio, "question");
+        await pipeline.StopAsync(waitForDrain: true);
+
+        capturedQuestion.Should().Be("Suppose we have a distributed cache with 10k RPS. How do you keep data consistent if one node crashes?");
+    }
+
+    [Fact]
+    public async Task QuestionDetectorStage_WhenUserInitiatedAiIsActive_ShouldNotOverrideWithPassiveAudio()
+    {
+        ManualVad vad = new();
+        IQuestionDetector detector = Substitute.For<IQuestionDetector>();
+        detector.Detect("Background question while busy?").Returns(new QuestionDetectionResult(true, "Background question while busy?", 0.95));
+
+        ITranscriber transcriber = Substitute.For<ITranscriber>();
+        transcriber.IsModelConfigured.Returns(true);
+        transcriber.TranscribeSegmentAsync(Arg.Any<SpeechSegment>(), Arg.Any<CancellationToken>())
+            .Returns(call => EmitSingleText(call.ArgAt<SpeechSegment>(0), "Background question while busy?"));
+
+        async IAsyncEnumerable<TranscriptUpdate> EmitSingleText(SpeechSegment seg, string text)
+        {
+            await Task.Yield();
+            yield return new TranscriptUpdate(
+                seg.SegmentId,
+                seg.Source,
+                text,
+                IsFinal: true,
+                seg.StartOffset,
+                seg.EndOffset,
+                seg.StartedAtUtc,
+                new SpeakerDiarizationHint(null, null));
+        }
+
+        TaskCompletionSource userJobStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseUserJob = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<string> startedQuestions = [];
+
+        ILanguageModel llm = Substitute.For<ILanguageModel>();
+        llm.StreamAnswerAsync(Arg.Any<LanguageModelRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => StreamWithGate(call.ArgAt<LanguageModelRequest>(0).Question, call.ArgAt<CancellationToken>(1)));
+
+        async IAsyncEnumerable<string> StreamWithGate(string q, [EnumeratorCancellation] CancellationToken ct)
+        {
+            startedQuestions.Add(q);
+            if (q == "Manual Ask question?")
+            {
+                userJobStarted.TrySetResult();
+                await releaseUserJob.Task.WaitAsync(ct);
+            }
+
+            yield return "Manual answer";
+        }
+
+        await using SessionPipeline pipeline = CreatePipeline(vad: vad, transcriber: transcriber, detector: detector, llm: llm);
+        await pipeline.StartAsync();
+
+        await pipeline.SubmitQuestionAsync("Manual Ask question?", AssistantMode.Answer);
+        await userJobStarted.Task;
+
+        vad.EmitSegment(AudioSourceKind.SystemAudio, "passive");
+        await Task.Delay(80);
+        releaseUserJob.SetResult();
+        await pipeline.StopAsync(waitForDrain: true);
+
+        startedQuestions.Should().Equal("Manual Ask question?");
     }
 
     [Fact]
@@ -296,6 +518,7 @@ public sealed class SessionPipelineTests
 
         public event EventHandler<SpeechStartedEventArgs>? SpeechStarted;
         public event EventHandler<SpeechEndedEventArgs>? SpeechEnded;
+        public event EventHandler<SpeechEndedEventArgs>? SpeechSnapshotReady;
 
         public void ProcessAudio(AudioSourceKind source, ReadOnlySpan<byte> pcm16Bytes, DateTimeOffset timestampUtc) =>
             _onProcess?.Invoke(source);
@@ -307,6 +530,24 @@ public sealed class SessionPipelineTests
         public void Reset()
         {
         }
+
+        public void EmitSnapshot(Guid id, AudioSourceKind source, int byteLength) =>
+            SpeechSnapshotReady?.Invoke(this, new SpeechEndedEventArgs(new SpeechSegment(
+                id,
+                source,
+                new byte[byteLength],
+                TimeSpan.Zero,
+                TimeSpan.FromMilliseconds(320),
+                DateTimeOffset.UtcNow)));
+
+        public void EmitFinalSegment(Guid id, AudioSourceKind source, int byteLength) =>
+            SpeechEnded?.Invoke(this, new SpeechEndedEventArgs(new SpeechSegment(
+                id,
+                source,
+                new byte[byteLength],
+                TimeSpan.Zero,
+                TimeSpan.FromMilliseconds(640),
+                DateTimeOffset.UtcNow)));
 
         public void EmitSegment(AudioSourceKind source, string tag)
         {

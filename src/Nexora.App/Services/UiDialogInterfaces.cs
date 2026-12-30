@@ -6,6 +6,11 @@ namespace Nexora.App.Services;
 public interface IUiDispatcher
 {
     void Invoke(Action action);
+
+    /// <summary>
+    /// Enqueues a UI update asynchronously without blocking background audio or pipeline threads.
+    /// </summary>
+    void Post(Action action) => Invoke(action);
 }
 
 /// <summary>

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
@@ -22,7 +23,10 @@ namespace Nexora.App.ViewModels;
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
     internal const string ConsentSettingKey = "audio.consent.acknowledged";
+    private const int WaveformBarCount = 16;
+    private const double WaveformBaselineHeight = 3.0;
     private static readonly TimeSpan StreamThrottleInterval = TimeSpan.FromMilliseconds(60);
+    private static readonly TimeSpan MeterThrottleInterval = TimeSpan.FromMilliseconds(33);
 
     private readonly IAudioDeviceEnumerator _deviceEnumerator;
     private readonly IAudioCapture _audioCapture;
@@ -51,6 +55,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private InterviewSession? _activeSession;
     private TimeSpan _accumulatedElapsed = TimeSpan.Zero;
     private DateTimeOffset? _captureSegmentStartedUtc;
+    private AudioSourceKind? _lastLiveTranscriptSource;
+    private DateTimeOffset _lastLiveFinalUtc = DateTimeOffset.MinValue;
+    private string _committedLivePrefix = string.Empty;
 
     [ObservableProperty]
     private AudioDeviceInfo? _selectedMicrophoneDevice;
@@ -72,6 +79,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [NotifyPropertyChangedFor(nameof(IsNotCapturing))]
     [NotifyPropertyChangedFor(nameof(RecordingStatusLabel))]
     [NotifyPropertyChangedFor(nameof(HeaderStatusText))]
+    [NotifyPropertyChangedFor(nameof(ShowLiveTranscriptStrip))]
+    [NotifyPropertyChangedFor(nameof(LiveTranscriptDisplayText))]
+    [NotifyPropertyChangedFor(nameof(LiveTranscriptDisplaySource))]
     [NotifyCanExecuteChangedFor(nameof(StartCaptureCommand))]
     [NotifyCanExecuteChangedFor(nameof(PauseSessionCommand))]
     [NotifyCanExecuteChangedFor(nameof(StopCaptureCommand))]
@@ -118,6 +128,21 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private string _manualQuestionInput = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasLiveTranscript))]
+    [NotifyPropertyChangedFor(nameof(ShowLiveTranscriptStrip))]
+    [NotifyPropertyChangedFor(nameof(LiveTranscriptDisplayText))]
+    [NotifyPropertyChangedFor(nameof(LiveTranscriptDisplaySource))]
+    [NotifyCanExecuteChangedFor(nameof(SubmitLiveTranscriptCommand))]
+    private string _liveTranscriptText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LiveTranscriptDisplaySource))]
+    private string _liveTranscriptSourceLabel = string.Empty;
+
+    [ObservableProperty]
+    private bool _isLiveTranscriptFinal;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasAnswerContent))]
     [NotifyPropertyChangedFor(nameof(HeaderStatusText))]
     [NotifyCanExecuteChangedFor(nameof(CopyAnswerCommand))]
@@ -138,7 +163,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _copiedBannerVisible;
 
     [ObservableProperty]
-    private string _modelStatusBadge = "Ollama (Local)";
+    private string _modelStatusBadge = "OpenRouter • LFM3-1.7B";
 
     [ObservableProperty]
     private string _vadStatus = "VAD: Ready";
@@ -147,7 +172,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private string _transcriptionStatus = "STT: Ready";
 
     [ObservableProperty]
-    private string _aiStatus = "AI: Ready";
+    private string _aiStatus = "AI: OpenRouter (LFM3-1.7B)";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasActionableError))]
@@ -176,7 +201,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsLightTheme))]
     [NotifyPropertyChangedFor(nameof(ThemeToggleLabel))]
-    private AppThemeMode _activeThemeMode = AppThemeMode.Light;
+    private AppThemeMode _activeThemeMode = AppThemeMode.Dark;
 
     [ObservableProperty]
     private bool _isHighContrast;
@@ -231,6 +256,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         RefreshDevices();
         RefreshSpeechModelStatus();
+        TranscriptItems.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasTranscriptItems));
+        ResetWaveformBars();
 
         _microphoneReaderTask = Task.Run(() => ConsumeFramesAsync(
             _audioCapture.MicrophoneFrames,
@@ -256,12 +283,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public ObservableCollection<AudioDeviceInfo> SystemDevices { get; } = [];
     public ObservableCollection<TranscriptItemViewModel> TranscriptItems { get; } = [];
     public ObservableCollection<AnswerBlock> AnswerBlocks { get; } = [];
+    public ObservableCollection<double> WaveformBars { get; } = [];
+
+    public bool HasTranscriptItems => TranscriptItems.Count > 0;
 
     public bool IsSessionActive => IsCapturing || IsPaused;
     public bool IsNotCapturing => !IsCapturing;
     public bool IsLightTheme => ActiveThemeMode == AppThemeMode.Light;
     public string ThemeToggleLabel => IsLightTheme ? "Dark" : "Light";
     public bool HasDetectedQuestion => !string.IsNullOrWhiteSpace(DetectedQuestion);
+    public bool HasLiveTranscript => !string.IsNullOrWhiteSpace(LiveTranscriptText);
+    public bool ShowLiveTranscriptStrip => HasLiveTranscript || IsCapturing;
+    public string LiveTranscriptDisplayText => HasLiveTranscript ? LiveTranscriptText : "Listening for speech...";
+    public string LiveTranscriptDisplaySource => string.IsNullOrWhiteSpace(LiveTranscriptSourceLabel) ? "Live" : LiveTranscriptSourceLabel;
     public bool HasAnswerContent => !string.IsNullOrWhiteSpace(StreamedAnswer);
     public bool HasActionableError => !string.IsNullOrWhiteSpace(ActionableErrorMessage);
     public string PauseButtonLabel => IsPaused ? "Resume" : "Pause";
@@ -311,12 +345,18 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public async Task RefreshModelStatusAsync(CancellationToken cancellationToken = default)
     {
         AiProviderSettings settings = await _aiSettingsService.GetSettingsAsync(cancellationToken);
-        ModelStatusBadge = settings.ActiveProvider == LlmProviderKind.Groq
-            ? $"Groq • {settings.GroqModel}"
-            : $"Ollama • {settings.OllamaModel}";
-        AiStatus = settings.ActiveProvider == LlmProviderKind.Groq
-            ? "AI: Groq Ready"
-            : "AI: Ollama (Local)";
+        (ModelStatusBadge, AiStatus) = settings.ActiveProvider switch
+        {
+            LlmProviderKind.OpenRouter => (
+                string.Equals(settings.OpenRouterModel, "liquid/lfm-3-1.7b:free", StringComparison.OrdinalIgnoreCase)
+                    ? "OpenRouter • LFM3-1.7B"
+                    : $"OpenRouter • {settings.OpenRouterModel}",
+                string.Equals(settings.OpenRouterModel, "liquid/lfm-3-1.7b:free", StringComparison.OrdinalIgnoreCase)
+                    ? "AI: OpenRouter (LFM3-1.7B)"
+                    : $"AI: OpenRouter ({settings.OpenRouterModel})"),
+            LlmProviderKind.Groq => ($"Groq • {settings.GroqModel}", "AI: Groq Ready"),
+            _ => ($"Ollama • {settings.OllamaModel}", "AI: Ollama (Local)")
+        };
         RefreshSpeechModelStatus();
     }
 
@@ -327,7 +367,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (vadReady && sttReady)
         {
-            SpeechModelsStatusText = "Silero VAD and Whisper Tiny (EN) are ready locally.";
+            string modelFileName = System.IO.Path.GetFileName(_speechModelOptions.ResolvedWhisperPath);
+            SpeechModelsStatusText = $"Silero VAD and Whisper ({modelFileName}) are ready locally.";
             VadStatus = IsCapturing ? "VAD: Listening" : "VAD: Ready";
             TranscriptionStatus = "STT: Ready";
         }
@@ -383,6 +424,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool CanRegenerateOrExplain() => !IsGeneratingAnswer && !string.IsNullOrWhiteSpace(DetectedQuestion);
     private bool CanClearAnswer() => !IsGeneratingAnswer && (!string.IsNullOrWhiteSpace(StreamedAnswer) || !string.IsNullOrWhiteSpace(DetectedQuestion));
     private bool CanSubmitManualQuestion() => !string.IsNullOrWhiteSpace(ManualQuestionInput) || !string.IsNullOrWhiteSpace(DetectedQuestion);
+    private bool CanSubmitLiveTranscript() => !string.IsNullOrWhiteSpace(LiveTranscriptText);
     private bool CanDownloadSpeechModels() => !IsDownloadingSpeechModels;
 
     [RelayCommand(CanExecute = nameof(CanStartCapture))]
@@ -443,6 +485,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             IsPaused = true;
             MicrophoneLevel = 0;
             SystemAudioLevel = 0;
+            ResetWaveformBars();
             VadStatus = "VAD: Paused";
             StatusMessage = "Session paused. Audio capture is stopped.";
             return;
@@ -475,6 +518,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         IsPaused = false;
         MicrophoneLevel = 0;
         SystemAudioLevel = 0;
+        ResetWaveformBars();
         RefreshSpeechModelStatus();
         StatusMessage = "Session stopped.";
     }
@@ -531,6 +575,31 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             isFinal: true));
 
         DetectedQuestion = trimmed;
+        IsCardExpanded = true;
+        ActionableErrorMessage = null;
+        IsGeneratingAnswer = true;
+        StreamedAnswer = string.Empty;
+        StatusMessage = "Asking AI...";
+        await _pipeline.SubmitQuestionAsync(trimmed, SelectedAssistantMode, cancellationToken);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSubmitLiveTranscript))]
+    private async Task SubmitLiveTranscriptAsync(CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(LiveTranscriptText))
+        {
+            return;
+        }
+
+        string trimmed = LiveTranscriptText.Trim();
+        _committedLivePrefix = string.Empty;
+        _lastLiveFinalUtc = DateTimeOffset.MinValue;
+        DetectedQuestion = trimmed;
+        IsCardExpanded = true;
+        ActionableErrorMessage = null;
+        IsGeneratingAnswer = true;
+        StreamedAnswer = string.Empty;
+        StatusMessage = "Asking AI...";
         await _pipeline.SubmitQuestionAsync(trimmed, SelectedAssistantMode, cancellationToken);
     }
 
@@ -582,6 +651,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void ClearAnswer()
     {
         DetectedQuestion = string.Empty;
+        LiveTranscriptText = string.Empty;
+        LiveTranscriptSourceLabel = string.Empty;
+        _committedLivePrefix = string.Empty;
+        _lastLiveFinalUtc = DateTimeOffset.MinValue;
         StreamedAnswer = string.Empty;
         StatusMessage = "Ready. Ask a question below or click Mic to start.";
     }
@@ -605,7 +678,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _ = Task.Run(async () =>
         {
             await Task.Delay(TimeSpan.FromMilliseconds(1800), _backgroundCts.Token).ConfigureAwait(false);
-            _uiDispatcher.Invoke(() => CopiedBannerVisible = false);
+            _uiDispatcher.Post(() => CopiedBannerVisible = false);
         }, _backgroundCts.Token);
     }
 
@@ -628,6 +701,28 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [RelayCommand]
     private void CloseTranscriptDrawer() => IsTranscriptDrawerOpen = false;
+
+    [RelayCommand]
+    private void ClearTranscript()
+    {
+        TranscriptItems.Clear();
+        LiveTranscriptText = string.Empty;
+        LiveTranscriptSourceLabel = string.Empty;
+        _committedLivePrefix = string.Empty;
+        _lastLiveFinalUtc = DateTimeOffset.MinValue;
+    }
+
+    [RelayCommand]
+    private async Task ApplyQuickPromptAsync(string? prompt, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            return;
+        }
+
+        ManualQuestionInput = prompt.Trim();
+        await SubmitManualQuestionAsync(cancellationToken);
+    }
 
     [RelayCommand]
     private async Task ClearAllLocalDataAsync(CancellationToken cancellationToken)
@@ -716,7 +811,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void ToggleHighContrast()
     {
         IsHighContrast = !IsHighContrast;
-        ActiveThemeMode = IsHighContrast ? AppThemeMode.HighContrast : AppThemeMode.Light;
+        ActiveThemeMode = IsHighContrast ? AppThemeMode.HighContrast : AppThemeMode.Dark;
         _themeService.ApplyTheme(ActiveThemeMode);
     }
 
@@ -791,6 +886,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Action markHasAudio,
         CancellationToken cancellationToken)
     {
+        long lastUiMeterTick = 0;
+
         try
         {
             await foreach (AudioFrame frame in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -803,13 +900,21 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 buffer.Append(frame.Pcm16Bytes.Span);
                 _pipeline.EnqueueAudioFrame(frame);
 
+                long now = Stopwatch.GetTimestamp();
+                if (lastUiMeterTick != 0 && Stopwatch.GetElapsedTime(lastUiMeterTick, now) < MeterThrottleInterval)
+                {
+                    continue;
+                }
+
+                lastUiMeterTick = now;
                 double meterPercent = ScaleRmsToMeterPercent(frame.RmsLevel);
-                _uiDispatcher.Invoke(() =>
+                _uiDispatcher.Post(() =>
                 {
                     if (IsCapturing)
                     {
                         updateLevel(meterPercent);
                         markHasAudio();
+                        PushWaveformSample(Math.Max(MicrophoneLevel, SystemAudioLevel));
                     }
                 });
             }
@@ -818,6 +923,37 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             // Expected during shutdown.
         }
+    }
+
+    private void ResetWaveformBars()
+    {
+        if (WaveformBars.Count == WaveformBarCount)
+        {
+            for (int i = 0; i < WaveformBarCount; i++)
+            {
+                WaveformBars[i] = WaveformBaselineHeight;
+            }
+
+            return;
+        }
+
+        WaveformBars.Clear();
+        for (int i = 0; i < WaveformBarCount; i++)
+        {
+            WaveformBars.Add(WaveformBaselineHeight);
+        }
+    }
+
+    private void PushWaveformSample(double combinedPercent)
+    {
+        double barHeight = Math.Clamp(WaveformBaselineHeight + (combinedPercent * 0.23), WaveformBaselineHeight, 26.0);
+        if (WaveformBars.Count == 0)
+        {
+            ResetWaveformBars();
+        }
+
+        WaveformBars.RemoveAt(0);
+        WaveformBars.Add(barHeight);
     }
 
     private async Task ConsumePipelineUiEventsAsync(CancellationToken cancellationToken)
@@ -842,7 +978,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                         break;
 
                     case TranscriptUiEvent transcriptEvent:
-                        _uiDispatcher.Invoke(() => UpsertTranscriptItem(transcriptEvent.Update));
+                        _uiDispatcher.Invoke(() =>
+                        {
+                            UpsertTranscriptItem(transcriptEvent.Update);
+                            UpdateLiveTranscriptStrip(transcriptEvent.Update);
+                        });
                         if (transcriptEvent.Update.IsFinal
                             && !string.IsNullOrWhiteSpace(transcriptEvent.Update.Text)
                             && _activeSession is not null)
@@ -918,6 +1058,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                             else if (statusEvent.Stage == "AI")
                             {
                                 AiStatus = statusEvent.Status;
+                                if (string.Equals(statusEvent.Status, "AI: Ready", StringComparison.Ordinal))
+                                {
+                                    IsGeneratingAnswer = false;
+                                }
                             }
                         });
                         break;
@@ -939,6 +1083,60 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         catch (OperationCanceledException)
         {
             // Expected during shutdown.
+        }
+    }
+
+    private void UpdateLiveTranscriptStrip(TranscriptUpdate update)
+    {
+        if (string.IsNullOrWhiteSpace(update.Text))
+        {
+            return;
+        }
+
+        string trimmed = update.Text.Trim();
+        if (string.Equals(trimmed, "Listening...", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        bool withinMergeWindow = _lastLiveTranscriptSource == update.Source
+            && !string.IsNullOrWhiteSpace(_committedLivePrefix)
+            && (now - _lastLiveFinalUtc) <= TimeSpan.FromSeconds(8.0);
+
+        if (!withinMergeWindow)
+        {
+            _committedLivePrefix = string.Empty;
+        }
+
+        string combined = string.IsNullOrWhiteSpace(_committedLivePrefix)
+            ? trimmed
+            : $"{_committedLivePrefix} {trimmed}";
+
+        if (combined.Length > 1000)
+        {
+            // Keep the most recent ~850 chars at a word boundary so text never wipes abruptly mid-sentence.
+            int trimTarget = combined.Length - 850;
+            int spaceIndex = combined.IndexOf(' ', trimTarget);
+            combined = spaceIndex > 0 && spaceIndex + 1 < combined.Length
+                ? combined[(spaceIndex + 1)..]
+                : combined[^850..];
+        }
+
+        LiveTranscriptSourceLabel = update.Source switch
+        {
+            AudioSourceKind.Microphone => "Mic",
+            AudioSourceKind.SystemAudio => "System",
+            _ => "Audio"
+        };
+        LiveTranscriptText = combined;
+        IsLiveTranscriptFinal = update.IsFinal;
+        _lastLiveTranscriptSource = update.Source;
+
+        if (update.IsFinal)
+        {
+            _committedLivePrefix = combined;
+            _lastLiveFinalUtc = now;
         }
     }
 
@@ -1067,7 +1265,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 string formatted = total.TotalHours >= 1
                     ? total.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture)
                     : total.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
-                _uiDispatcher.Invoke(() => SessionElapsedText = formatted);
+                _uiDispatcher.Post(() => SessionElapsedText = formatted);
             }
         }
         catch (OperationCanceledException)

@@ -28,8 +28,12 @@ public sealed class SessionPipeline : ISessionPipeline
     private Channel<AudioFrame>? _vadInputChannel;
     private Channel<SpeechSegment>? _systemSttChannel;
     private Channel<SpeechSegment>? _micSttChannel;
+    private Channel<bool>? _sttWakeSignal;
     private Channel<TranscriptUpdate>? _questionDetectorChannel;
     private Channel<AiWorkItem>? _aiInputChannel;
+
+    private SpeechSegment? _latestSystemSnapshot;
+    private SpeechSegment? _latestMicSnapshot;
 
     private CancellationTokenSource? _pipelineCts;
     private CancellationTokenSource? _activeAiJobCts;
@@ -40,6 +44,7 @@ public sealed class SessionPipeline : ISessionPipeline
 
     private volatile bool _isRunning;
     private volatile bool _acceptingAudio;
+    private volatile bool _isUserAiJobActive;
     private bool _disposed;
 
     public SessionPipeline(
@@ -120,6 +125,14 @@ public sealed class SessionPipeline : ISessionPipeline
             };
             _systemSttChannel = Channel.CreateBounded<SpeechSegment>(sttChannelOptions);
             _micSttChannel = Channel.CreateBounded<SpeechSegment>(sttChannelOptions);
+            _sttWakeSignal = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+            {
+                FullMode = BoundedChannelFullMode.DropWrite,
+                SingleReader = true,
+                SingleWriter = false
+            });
+            Interlocked.Exchange(ref _latestSystemSnapshot, null);
+            Interlocked.Exchange(ref _latestMicSnapshot, null);
 
             _questionDetectorChannel = Channel.CreateBounded<TranscriptUpdate>(new BoundedChannelOptions(_options.TranscriptChannelCapacity)
             {
@@ -139,12 +152,15 @@ public sealed class SessionPipeline : ISessionPipeline
             _pipelineCts = new CancellationTokenSource();
             CancellationToken stageToken = _pipelineCts.Token;
 
+            _vad.Reset();
             _vad.SpeechStarted += OnVadSpeechStarted;
+            _vad.SpeechSnapshotReady += OnVadSpeechSnapshotReady;
             _vad.SpeechEnded += OnVadSpeechEnded;
 
             _acceptingAudio = true;
             _isRunning = true;
 
+            _ = Task.Run(() => WarmUpTranscriberSafeAsync(stageToken), stageToken);
             _vadTask = Task.Run(() => RunVadStageAsync(stageToken), stageToken);
             _sttTask = Task.Run(() => RunSttStageAsync(stageToken), stageToken);
             _questionDetectorTask = Task.Run(() => RunQuestionDetectorStageAsync(stageToken), stageToken);
@@ -197,7 +213,8 @@ public sealed class SessionPipeline : ISessionPipeline
             await StartAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        EnqueueLatestAiWork(new AiWorkItem(questionText.Trim(), mode));
+        _isUserAiJobActive = true;
+        EnqueueLatestAiWork(new AiWorkItem(questionText.Trim(), mode, IsUserInitiated: true));
     }
 
     /// <inheritdoc />
@@ -229,11 +246,15 @@ public sealed class SessionPipeline : ISessionPipeline
             await WaitStageAsync(_vadTask, "VAD", cancellationToken).ConfigureAwait(false);
 
             _vad.SpeechStarted -= OnVadSpeechStarted;
+            _vad.SpeechSnapshotReady -= OnVadSpeechSnapshotReady;
             _vad.SpeechEnded -= OnVadSpeechEnded;
 
             // Stage 2: Drain STT (system-audio priority first, then microphone).
+            Interlocked.Exchange(ref _latestSystemSnapshot, null);
+            Interlocked.Exchange(ref _latestMicSnapshot, null);
             _systemSttChannel?.Writer.TryComplete();
             _micSttChannel?.Writer.TryComplete();
+            _sttWakeSignal?.Writer.TryComplete();
             await WaitStageAsync(_sttTask, "STT", cancellationToken).ConfigureAwait(false);
 
             // Stage 3: Drain Question Detector.
@@ -313,50 +334,51 @@ public sealed class SessionPipeline : ISessionPipeline
     {
         ChannelReader<SpeechSegment> systemReader = _systemSttChannel!.Reader;
         ChannelReader<SpeechSegment> micReader = _micSttChannel!.Reader;
+        ChannelReader<bool> wakeReader = _sttWakeSignal!.Reader;
 
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
                 SpeechSegment? nextSegment = null;
+                bool isFinalSegment = true;
 
-                // Priority policy: always transcribe SystemAudio before Microphone segments.
+                // Priority policy: finalized SystemAudio -> finalized Microphone -> latest SystemAudio snapshot -> latest Microphone snapshot.
                 if (systemReader.TryRead(out SpeechSegment? sysSegment))
                 {
+                    ClearSnapshotIfSameSegment(ref _latestSystemSnapshot, sysSegment.SegmentId);
                     nextSegment = sysSegment;
                 }
                 else if (micReader.TryRead(out SpeechSegment? micSegment))
                 {
+                    ClearSnapshotIfSameSegment(ref _latestMicSnapshot, micSegment.SegmentId);
                     nextSegment = micSegment;
+                }
+                else if (Interlocked.Exchange(ref _latestSystemSnapshot, null) is { } sysSnapshot)
+                {
+                    nextSegment = sysSnapshot;
+                    isFinalSegment = false;
+                }
+                else if (Interlocked.Exchange(ref _latestMicSnapshot, null) is { } micSnapshot)
+                {
+                    nextSegment = micSnapshot;
+                    isFinalSegment = false;
                 }
                 else
                 {
-                    bool sysOpen = !systemReader.Completion.IsCompleted;
-                    bool micOpen = !micReader.Completion.IsCompleted;
-                    if (!sysOpen && !micOpen)
+                    if (!await wakeReader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
                     {
                         break;
                     }
 
-                    if (sysOpen && micOpen)
+                    while (wakeReader.TryRead(out _))
                     {
-                        await Task.WhenAny(
-                            systemReader.WaitToReadAsync(cancellationToken).AsTask(),
-                            micReader.WaitToReadAsync(cancellationToken).AsTask()).ConfigureAwait(false);
-                    }
-                    else if (sysOpen)
-                    {
-                        await systemReader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await micReader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
                     }
 
                     continue;
                 }
 
-                await TranscribeWithGateAsync(nextSegment, cancellationToken).ConfigureAwait(false);
+                await TranscribeWithGateAsync(nextSegment, isFinalSegment, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -369,7 +391,26 @@ public sealed class SessionPipeline : ISessionPipeline
         }
     }
 
-    private async Task TranscribeWithGateAsync(SpeechSegment segment, CancellationToken cancellationToken)
+    private async Task WarmUpTranscriberSafeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_transcriber.IsModelConfigured)
+            {
+                await _transcriber.WarmUpAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Expected if session stops before warmup finishes.
+        }
+        catch (Exception ex)
+        {
+            EmitUiEvent(new PipelineErrorUiEvent("STT", $"Model warmup error: {ex.Message}"));
+        }
+    }
+
+    private async Task TranscribeWithGateAsync(SpeechSegment segment, bool isFinalSegment, CancellationToken cancellationToken)
     {
         if (!_transcriber.IsModelConfigured)
         {
@@ -381,13 +422,18 @@ public sealed class SessionPipeline : ISessionPipeline
         {
             EmitUiEvent(new PipelineStageStatusUiEvent("STT", "STT: Transcribing..."));
 
-            await foreach (TranscriptUpdate update in _transcriber.TranscribeSegmentAsync(segment, cancellationToken).ConfigureAwait(false))
+            SpeechSegment transcriberInput = isFinalSegment ? segment : segment with { IsPartialSnapshot = true };
+            await foreach (TranscriptUpdate update in _transcriber.TranscribeSegmentAsync(transcriberInput, cancellationToken).ConfigureAwait(false))
             {
-                EmitUiEvent(new TranscriptUiEvent(update));
+                TranscriptUpdate normalized = isFinalSegment ? update : update with { IsFinal = false };
+                EmitUiEvent(new TranscriptUiEvent(normalized));
 
-                if (update.IsFinal && !string.IsNullOrWhiteSpace(update.Text) && _questionDetectorChannel is not null)
+                if (isFinalSegment
+                    && normalized.IsFinal
+                    && !string.IsNullOrWhiteSpace(normalized.Text)
+                    && _questionDetectorChannel is not null)
                 {
-                    await _questionDetectorChannel.Writer.WriteAsync(update, cancellationToken).ConfigureAwait(false);
+                    await _questionDetectorChannel.Writer.WriteAsync(normalized, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -410,18 +456,50 @@ public sealed class SessionPipeline : ISessionPipeline
     private async Task RunQuestionDetectorStageAsync(CancellationToken cancellationToken)
     {
         Channel<TranscriptUpdate> input = _questionDetectorChannel!;
+        Dictionary<AudioSourceKind, SourceUtteranceContext> contexts = [];
+        TimeSpan contextExpiry = TimeSpan.FromSeconds(15);
+        const int maxContextChars = 1400;
+
         try
         {
             await foreach (TranscriptUpdate update in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
-                QuestionDetectionResult detection = _questionDetector.Detect(update.Text);
-                if (!detection.IsQuestion)
+                if (string.IsNullOrWhiteSpace(update.Text))
                 {
                     continue;
                 }
 
-                EmitUiEvent(new QuestionDetectedUiEvent(detection.QuestionText, detection.Confidence));
-                EnqueueLatestAiWork(new AiWorkItem(detection.QuestionText, AssistantMode.Answer));
+                if (!contexts.TryGetValue(update.Source, out SourceUtteranceContext? sourceContext))
+                {
+                    sourceContext = new SourceUtteranceContext(contextExpiry, maxContextChars);
+                    contexts[update.Source] = sourceContext;
+                }
+
+                string combinedQuestionContext = sourceContext.AppendAndBuild(update.Text, update.TimestampUtc);
+
+                QuestionDetectionResult latestDetection = _questionDetector.Detect(update.Text);
+                QuestionDetectionResult combinedDetection = latestDetection.IsQuestion
+                    ? new QuestionDetectionResult(true, combinedQuestionContext, latestDetection.Confidence)
+                    : (string.Equals(combinedQuestionContext, update.Text, StringComparison.Ordinal)
+                        ? latestDetection
+                        : _questionDetector.Detect(combinedQuestionContext));
+
+                if (!combinedDetection.IsQuestion)
+                {
+                    continue;
+                }
+
+                string dispatchText = combinedDetection.QuestionText;
+                sourceContext.Clear();
+
+                // Never override an active user-initiated Ask/Regenerate/Explain request with passive background audio.
+                if (_isUserAiJobActive || _llmConcurrencyGate.CurrentCount == 0)
+                {
+                    continue;
+                }
+
+                EmitUiEvent(new QuestionDetectedUiEvent(dispatchText, combinedDetection.Confidence));
+                EnqueueLatestAiWork(new AiWorkItem(dispatchText, AssistantMode.Answer, IsUserInitiated: false));
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -453,12 +531,17 @@ public sealed class SessionPipeline : ISessionPipeline
                     // Previous job superseded by a newer question; reset stage indicator if idle.
                     EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Ready"));
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     EmitUiEvent(new PipelineErrorUiEvent("AI", ex.Message));
                 }
                 finally
                 {
+                    if (item.IsUserInitiated)
+                    {
+                        _isUserAiJobActive = false;
+                    }
+
                     DisposeActiveAiJobCts(jobCts);
                     _llmConcurrencyGate.Release();
                 }
@@ -568,6 +651,25 @@ public sealed class SessionPipeline : ISessionPipeline
         }
     }
 
+    private void OnVadSpeechSnapshotReady(object? sender, SpeechEndedEventArgs e)
+    {
+        if (!_transcriber.IsModelConfigured)
+        {
+            return;
+        }
+
+        if (e.Segment.Source == AudioSourceKind.SystemAudio)
+        {
+            Interlocked.Exchange(ref _latestSystemSnapshot, e.Segment);
+        }
+        else
+        {
+            Interlocked.Exchange(ref _latestMicSnapshot, e.Segment);
+        }
+
+        _sttWakeSignal?.Writer.TryWrite(true);
+    }
+
     private void OnVadSpeechEnded(object? sender, SpeechEndedEventArgs e)
     {
         EmitUiEvent(new VadActivityUiEvent(e.Segment.Source, IsSpeechActive: false, e.Segment.SegmentId, e.Segment.EndOffset, e.Segment.StartedAtUtc));
@@ -585,10 +687,20 @@ public sealed class SessionPipeline : ISessionPipeline
         try
         {
             target.Writer.WriteAsync(e.Segment, token).AsTask().GetAwaiter().GetResult();
+            _sttWakeSignal?.Writer.TryWrite(true);
         }
         catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException)
         {
             // Ignore segments arriving after shutdown began.
+        }
+    }
+
+    private static void ClearSnapshotIfSameSegment(ref SpeechSegment? slot, Guid finalizedSegmentId)
+    {
+        SpeechSegment? current = Volatile.Read(ref slot);
+        if (current is not null && current.SegmentId == finalizedSegmentId)
+        {
+            Interlocked.CompareExchange(ref slot, null, current);
         }
     }
 
@@ -611,5 +723,47 @@ public sealed class SessionPipeline : ISessionPipeline
         _disposed = true;
     }
 
-    private sealed record AiWorkItem(string QuestionText, AssistantMode Mode);
+    private sealed record AiWorkItem(string QuestionText, AssistantMode Mode, bool IsUserInitiated);
+
+    private sealed class SourceUtteranceContext
+    {
+        private readonly TimeSpan _expiry;
+        private readonly int _maxChars;
+        private readonly List<(DateTimeOffset TimestampUtc, string Text)> _parts = [];
+        private DateTimeOffset _lastUpdatedUtc = DateTimeOffset.MinValue;
+
+        public SourceUtteranceContext(TimeSpan expiry, int maxChars)
+        {
+            _expiry = expiry;
+            _maxChars = maxChars;
+        }
+
+        public string AppendAndBuild(string text, DateTimeOffset timestampUtc)
+        {
+            string trimmed = text.Trim();
+            if (_lastUpdatedUtc != DateTimeOffset.MinValue && (timestampUtc - _lastUpdatedUtc) > _expiry)
+            {
+                _parts.Clear();
+            }
+
+            _parts.Add((timestampUtc, trimmed));
+            _lastUpdatedUtc = timestampUtc;
+
+            while (_parts.Count > 1 && ComputeLength() > _maxChars)
+            {
+                _parts.RemoveAt(0);
+            }
+
+            return string.Join(' ', _parts.Select(p => p.Text));
+        }
+
+        public void Clear()
+        {
+            _parts.Clear();
+            _lastUpdatedUtc = DateTimeOffset.MinValue;
+        }
+
+        private int ComputeLength() =>
+            _parts.Sum(p => p.Text.Length) + Math.Max(0, _parts.Count - 1);
+    }
 }

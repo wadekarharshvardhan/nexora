@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -93,6 +94,7 @@ public static class SmoothScrollBehavior
         private readonly ScrollViewer _viewer;
         private double _targetOffset;
         private bool _isRenderingHooked;
+        private long _lastTickTimestamp;
 
         public SmoothScrollState(ScrollViewer viewer)
         {
@@ -110,6 +112,7 @@ public static class SmoothScrollBehavior
             _targetOffset = Math.Clamp(_targetOffset + delta, 0, _viewer.ScrollableHeight);
             if (!_isRenderingHooked)
             {
+                _lastTickTimestamp = Stopwatch.GetTimestamp();
                 _isRenderingHooked = true;
                 CompositionTarget.Rendering += OnRendering;
             }
@@ -126,6 +129,10 @@ public static class SmoothScrollBehavior
 
         private void OnRendering(object? sender, EventArgs e)
         {
+            long now = Stopwatch.GetTimestamp();
+            double dtSeconds = Math.Clamp(Stopwatch.GetElapsedTime(_lastTickTimestamp, now).TotalSeconds, 0.001, 0.05);
+            _lastTickTimestamp = now;
+
             double current = _viewer.VerticalOffset;
             double remaining = _targetOffset - current;
             if (Math.Abs(remaining) < 0.5)
@@ -135,8 +142,9 @@ public static class SmoothScrollBehavior
                 return;
             }
 
-            // Exponential ease-out interpolation for fluid 60+ fps scrolling.
-            _viewer.ScrollToVerticalOffset(current + (remaining * 0.24));
+            // Frame-rate independent exponential smoothing across 60 Hz, 120 Hz, and 144 Hz displays.
+            double alpha = 1.0 - Math.Exp(-14.0 * dtSeconds);
+            _viewer.ScrollToVerticalOffset(current + (remaining * alpha));
         }
     }
 }

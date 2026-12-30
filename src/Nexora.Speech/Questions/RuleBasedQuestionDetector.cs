@@ -7,6 +7,24 @@ namespace Nexora.Speech.Questions;
 /// </summary>
 public sealed class RuleBasedQuestionDetector : IQuestionDetector
 {
+    private static readonly string[] ConversationalTagEndings =
+    [
+        " right?",
+        ", right?",
+        " okay?",
+        ", okay?",
+        " ok?",
+        ", ok?",
+        " correct?",
+        ", correct?",
+        " yes?",
+        ", yes?",
+        " no?",
+        ", no?",
+        " isn't it?",
+        ", isn't it?"
+    ];
+
     private static readonly string[] QuestionStarters =
     [
         "tell me",
@@ -66,15 +84,20 @@ public sealed class RuleBasedQuestionDetector : IQuestionDetector
             return new QuestionDetectionResult(false, string.Empty, 0.0);
         }
 
-        if (trimmed.EndsWith('?'))
-        {
-            return new QuestionDetectionResult(true, trimmed, 0.95);
-        }
-
         string lower = trimmed.ToLowerInvariant();
         if (wordCount >= 3 && QuestionStarters.Any(prefix => lower.StartsWith(prefix, StringComparison.Ordinal)))
         {
             return new QuestionDetectionResult(true, trimmed, 0.80);
+        }
+
+        if (trimmed.EndsWith('?'))
+        {
+            if (ConversationalTagEndings.Any(tag => lower.EndsWith(tag, StringComparison.Ordinal)))
+            {
+                return new QuestionDetectionResult(false, string.Empty, 0.15);
+            }
+
+            return new QuestionDetectionResult(true, trimmed, 0.95);
         }
 
         if (lower.Contains('?', StringComparison.Ordinal))

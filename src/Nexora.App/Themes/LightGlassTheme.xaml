@@ -24,8 +24,9 @@
 
     <SolidColorBrush x:Key="GlassPanelBrush" Color="{StaticResource GlassSurfaceColor}" />
     <SolidColorBrush x:Key="GlassCardBrush" Color="{StaticResource GlassSurfaceAltColor}" />
-    <SolidColorBrush x:Key="HudPillSurfaceBrush" Color="#EEFFFFFF" />
-    <SolidColorBrush x:Key="HudCardSurfaceBrush" Color="#ECFFFFFF" />
+    <SolidColorBrush x:Key="ElevatedSurfaceBrush" Color="#F8FAFC" />
+    <SolidColorBrush x:Key="HudPillSurfaceBrush" Color="#F5FFFFFF" />
+    <SolidColorBrush x:Key="HudCardSurfaceBrush" Color="#F4FFFFFF" />
     <SolidColorBrush x:Key="HudOverlayBackdropBrush" Color="#660F172A" />
     <SolidColorBrush x:Key="HudQuestionCardBrush" Color="#F4F7FB" />
     <SolidColorBrush x:Key="HudEmptyCardBrush" Color="#F9FBFD" />
@@ -55,6 +56,7 @@
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}" />
     <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}" />
 
+    <SolidColorBrush x:Key="SuccessBrush" Color="#16A34A" />
     <SolidColorBrush x:Key="RecordingBrush" Color="#DC2626" />
     <SolidColorBrush x:Key="PausedBrush" Color="#D97706" />
     <SolidColorBrush x:Key="IdleBadgeBrush" Color="#64748B" />
@@ -354,11 +356,9 @@
                             <TabPanel x:Name="HeaderPanel" IsItemsHost="True" />
                         </Border>
                         <Border Grid.Row="1"
-                                Background="{DynamicResource InputSurfaceBrush}"
-                                BorderBrush="{DynamicResource GlassBorderBrush}"
-                                BorderThickness="1"
-                                CornerRadius="10"
-                                Padding="4">
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Padding="0">
                             <ContentPresenter x:Name="PART_SelectedContentHost"
                                               ContentSource="SelectedContent" />
                         </Border>
@@ -570,6 +570,19 @@
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
 
+                        <TextBox x:Name="PART_EditableTextBox"
+                                 Style="{x:Null}"
+                                 Visibility="Hidden"
+                                 IsReadOnly="{TemplateBinding IsReadOnly}"
+                                 Background="Transparent"
+                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                 CaretBrush="{DynamicResource AccentPrimaryBrush}"
+                                 BorderThickness="0"
+                                 Padding="0"
+                                 Margin="10,2,28,2"
+                                 VerticalAlignment="Center"
+                                 Focusable="True" />
+
                         <Popup x:Name="Popup"
                                Placement="Bottom"
                                IsOpen="{TemplateBinding IsDropDownOpen}"
@@ -592,6 +605,11 @@
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter Property="IsTabStop" Value="False" />
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden" />
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.60" />
                         </Trigger>

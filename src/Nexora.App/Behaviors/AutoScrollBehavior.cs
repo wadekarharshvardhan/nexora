@@ -1,11 +1,12 @@
 using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace Nexora.App.Behaviors;
 
 /// <summary>
-/// Attached behavior keeping a virtualized <see cref="ListBox"/> scrolled to the newest item at the bottom.
+/// Attached behaviors for smart chronological auto-scrolling that pauses when a user scrolls up manually.
 /// </summary>
 public static class AutoScrollBehavior
 {
@@ -14,6 +15,18 @@ public static class AutoScrollBehavior
         typeof(bool),
         typeof(AutoScrollBehavior),
         new PropertyMetadata(false, OnAutoScrollToEndChanged));
+
+    public static readonly DependencyProperty ScrollTextToEndProperty = DependencyProperty.RegisterAttached(
+        "ScrollTextToEnd",
+        typeof(string),
+        typeof(AutoScrollBehavior),
+        new PropertyMetadata(null, OnScrollTextToEndChanged));
+
+    private static readonly DependencyProperty ListScrollStateProperty = DependencyProperty.RegisterAttached(
+        "ListScrollState",
+        typeof(ListAutoScrollState),
+        typeof(AutoScrollBehavior),
+        new PropertyMetadata(null));
 
     public static bool GetAutoScrollToEnd(DependencyObject obj)
     {
@@ -27,6 +40,26 @@ public static class AutoScrollBehavior
         obj.SetValue(AutoScrollToEndProperty, value);
     }
 
+    public static string? GetScrollTextToEnd(DependencyObject obj)
+    {
+        ArgumentNullException.ThrowIfNull(obj);
+        return (string?)obj.GetValue(ScrollTextToEndProperty);
+    }
+
+    public static void SetScrollTextToEnd(DependencyObject obj, string? value)
+    {
+        ArgumentNullException.ThrowIfNull(obj);
+        obj.SetValue(ScrollTextToEndProperty, value);
+    }
+
+    private static void OnScrollTextToEndChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is ScrollViewer viewer)
+        {
+            viewer.ScrollToEnd();
+        }
+    }
+
     private static void OnAutoScrollToEndChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not ListBox listBox)
@@ -34,55 +67,149 @@ public static class AutoScrollBehavior
             return;
         }
 
+        if (listBox.GetValue(ListScrollStateProperty) is ListAutoScrollState existingState)
+        {
+            existingState.Detach();
+            listBox.ClearValue(ListScrollStateProperty);
+        }
+
         if (e.NewValue is true)
         {
-            listBox.Loaded += OnListBoxLoaded;
-            AttachCollectionHandler(listBox);
-        }
-        else
-        {
-            listBox.Loaded -= OnListBoxLoaded;
-            DetachCollectionHandler(listBox);
+            ListAutoScrollState state = new(listBox);
+            listBox.SetValue(ListScrollStateProperty, state);
+            state.Attach();
         }
     }
 
-    private static void OnListBoxLoaded(object sender, RoutedEventArgs e)
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
     {
-        if (sender is ListBox listBox)
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
         {
-            AttachCollectionHandler(listBox);
-            ScrollToLast(listBox);
-        }
-    }
-
-    private static void AttachCollectionHandler(ListBox listBox)
-    {
-        if (listBox.Items is INotifyCollectionChanged notify)
-        {
-            notify.CollectionChanged -= OnCollectionChanged;
-            notify.CollectionChanged += OnCollectionChanged;
-
-            void OnCollectionChanged(object? _, NotifyCollectionChangedEventArgs args)
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer viewer)
             {
-                if (args.Action is NotifyCollectionChangedAction.Add or NotifyCollectionChangedAction.Reset)
-                {
-                    ScrollToLast(listBox);
-                }
+                return viewer;
+            }
+
+            ScrollViewer? nested = FindScrollViewer(child);
+            if (nested is not null)
+            {
+                return nested;
             }
         }
+
+        return null;
     }
 
-    private static void DetachCollectionHandler(ListBox listBox)
+    private sealed class ListAutoScrollState
     {
-        // Handler is scoped cleanly if detached via unloaded; kept simple for single main window lifetime.
-    }
+        private readonly ListBox _listBox;
+        private ScrollViewer? _scrollViewer;
+        private bool _stickToBottom = true;
 
-    private static void ScrollToLast(ListBox listBox)
-    {
-        if (listBox.Items.Count > 0)
+        public ListAutoScrollState(ListBox listBox)
         {
-            object lastItem = listBox.Items[^1];
-            listBox.ScrollIntoView(lastItem);
+            _listBox = listBox;
+        }
+
+        public void Attach()
+        {
+            _listBox.Loaded += OnLoaded;
+            _listBox.Unloaded += OnUnloaded;
+            if (_listBox.Items is INotifyCollectionChanged notify)
+            {
+                notify.CollectionChanged += OnCollectionChanged;
+            }
+
+            if (_listBox.IsLoaded)
+            {
+                HookScrollViewer();
+                ScrollToLastIfPinned();
+            }
+        }
+
+        public void Detach()
+        {
+            _listBox.Loaded -= OnLoaded;
+            _listBox.Unloaded -= OnUnloaded;
+            if (_listBox.Items is INotifyCollectionChanged notify)
+            {
+                notify.CollectionChanged -= OnCollectionChanged;
+            }
+
+            if (_scrollViewer is not null)
+            {
+                _scrollViewer.ScrollChanged -= OnScrollChanged;
+                _scrollViewer = null;
+            }
+        }
+
+        private void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            HookScrollViewer();
+            ScrollToLastIfPinned();
+        }
+
+        private void OnUnloaded(object sender, RoutedEventArgs e)
+        {
+            if (_scrollViewer is not null)
+            {
+                _scrollViewer.ScrollChanged -= OnScrollChanged;
+                _scrollViewer = null;
+            }
+        }
+
+        private void HookScrollViewer()
+        {
+            if (_scrollViewer is not null)
+            {
+                return;
+            }
+
+            _scrollViewer = FindScrollViewer(_listBox);
+            if (_scrollViewer is not null)
+            {
+                _scrollViewer.ScrollChanged += OnScrollChanged;
+            }
+        }
+
+        private void OnScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (_scrollViewer is null)
+            {
+                return;
+            }
+
+            // Only re-evaluate stickiness on user or viewport scrolls (not programmatic ExtentHeight growth).
+            if (Math.Abs(e.VerticalChange) > 0.5 || _scrollViewer.ScrollableHeight <= 0)
+            {
+                _stickToBottom = _scrollViewer.VerticalOffset >= Math.Max(0, _scrollViewer.ScrollableHeight - 28.0);
+            }
+        }
+
+        private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            if (e.Action == NotifyCollectionChangedAction.Reset)
+            {
+                _stickToBottom = true;
+                return;
+            }
+
+            if (e.Action == NotifyCollectionChangedAction.Add)
+            {
+                ScrollToLastIfPinned();
+            }
+        }
+
+        private void ScrollToLastIfPinned()
+        {
+            if (!_stickToBottom || _listBox.Items.Count == 0)
+            {
+                return;
+            }
+
+            _listBox.ScrollIntoView(_listBox.Items[^1]);
         }
     }
 }

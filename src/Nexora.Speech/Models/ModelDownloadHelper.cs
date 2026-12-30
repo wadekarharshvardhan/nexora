@@ -117,10 +117,10 @@ public sealed class ModelDownloadHelper : IDisposable
             cancellationToken).ConfigureAwait(false);
 
         await DownloadAndVerifyAsync(
-            "Whisper Tiny (EN)",
-            SpeechModelOptions.DefaultWhisperTinyEnUrl,
-            options.ResolvedWhisperPath,
-            SpeechModelOptions.DefaultWhisperTinyEnSha256,
+            "Whisper Large v3 Turbo (Q5_0 Multilingual)",
+            SpeechModelOptions.DefaultWhisperLargeV3TurboQ5Url,
+            Path.Combine(options.ModelsDirectory, "ggml-large-v3-turbo-q5_0.bin"),
+            SpeechModelOptions.DefaultWhisperLargeV3TurboQ5Sha256,
             progress,
             cancellationToken).ConfigureAwait(false);
     }

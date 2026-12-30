@@ -42,7 +42,7 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
         ArgumentNullException.ThrowIfNull(request);
 
         AiProviderSettings settings = await _settingsService.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
-        (string systemPrompt, string userPrompt) = GroundedPromptBuilder.Build(request);
+        (string systemPrompt, string userPrompt) = GroundedPromptBuilder.Build(request, settings.CustomSystemPrompt);
 
         Uri endpoint = new(new Uri(EnsureTrailingSlash(settings.OllamaBaseUrl)), "api/chat");
         OllamaChatRequest payload = new(

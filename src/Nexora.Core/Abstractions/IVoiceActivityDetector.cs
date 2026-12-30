@@ -10,6 +10,7 @@ public interface IVoiceActivityDetector : IDisposable
 {
     event EventHandler<SpeechStartedEventArgs>? SpeechStarted;
     event EventHandler<SpeechEndedEventArgs>? SpeechEnded;
+    event EventHandler<SpeechEndedEventArgs>? SpeechSnapshotReady;
 
     /// <summary>
     /// Feeds 16 kHz mono 16-bit PCM audio bytes for a specific <paramref name="source"/>.

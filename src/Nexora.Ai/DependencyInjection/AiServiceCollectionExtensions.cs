@@ -19,6 +19,7 @@ public static class AiServiceCollectionExtensions
         services.AddSingleton<IAiSettingsService, AiSettingsService>();
         services.AddSingleton<OllamaChatLanguageModel>();
         services.AddSingleton<GroqLanguageModel>();
+        services.AddSingleton<OpenRouterLanguageModel>();
         services.AddSingleton<ILanguageModel, RoutingLanguageModel>();
 
         return services;

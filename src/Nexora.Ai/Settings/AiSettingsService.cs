@@ -6,35 +6,54 @@ using Nexora.Core.Models;
 namespace Nexora.Ai.Settings;
 
 /// <summary>
-/// Persists AI provider preferences and DPAPI-protected Groq API keys in SQLite <see cref="ISettingsRepository"/>.
+/// Persists AI provider preferences and DPAPI-protected API keys in SQLite <see cref="ISettingsRepository"/>,
+/// with fallback to gitignored <c>appsettings.Local.json</c> and environment variables.
 /// </summary>
 public sealed class AiSettingsService : IAiSettingsService
 {
     internal const string ProviderSettingsKey = "ai.provider.settings";
     internal const string GroqApiKeySettingKey = "ai.groq.api_key.dpapi";
+    internal const string OpenRouterApiKeySettingKey = "ai.openrouter.api_key.dpapi";
 
     private readonly ISettingsRepository _settingsRepository;
     private readonly ISecretProtector _secretProtector;
+    private readonly string _localConfigPath;
 
     public AiSettingsService(
         ISettingsRepository settingsRepository,
-        ISecretProtector secretProtector)
+        ISecretProtector secretProtector,
+        string? localConfigPath = null)
     {
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
+        _localConfigPath = localConfigPath ?? Path.Combine(AppContext.BaseDirectory, "appsettings.Local.json");
     }
 
     /// <inheritdoc />
     public async Task<AiProviderSettings> GetSettingsAsync(CancellationToken cancellationToken = default)
     {
         string? json = await _settingsRepository.GetSettingAsync(ProviderSettingsKey, cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return new AiProviderSettings();
-        }
+        AiProviderSettings? loaded = string.IsNullOrWhiteSpace(json)
+            ? null
+            : JsonSerializer.Deserialize<AiProviderSettings>(json);
 
-        AiProviderSettings? loaded = JsonSerializer.Deserialize<AiProviderSettings>(json);
-        return loaded ?? new AiProviderSettings();
+        AiProviderSettings effective = loaded ?? new AiProviderSettings();
+
+        // Backfill new defaults cleanly when loading settings JSON saved by older versions.
+        string? customPrompt = string.IsNullOrWhiteSpace(effective.CustomSystemPrompt)
+            ? await TryReadLocalConfigSecretAsync("CandidateContext", cancellationToken).ConfigureAwait(false)
+            : effective.CustomSystemPrompt;
+
+        return effective with
+        {
+            OpenRouterBaseUrl = string.IsNullOrWhiteSpace(effective.OpenRouterBaseUrl)
+                ? "https://openrouter.ai/api/v1"
+                : effective.OpenRouterBaseUrl,
+            OpenRouterModel = string.IsNullOrWhiteSpace(effective.OpenRouterModel)
+                ? "liquid/lfm-3-1.7b:free"
+                : effective.OpenRouterModel,
+            CustomSystemPrompt = customPrompt
+        };
     }
 
     /// <inheritdoc />
@@ -47,22 +66,48 @@ public sealed class AiSettingsService : IAiSettingsService
     }
 
     /// <inheritdoc />
-    public async Task SaveGroqApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default)
+    public Task SaveGroqApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default) =>
+        SaveSecretAsync(GroqApiKeySettingKey, apiKey, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<string?> GetGroqApiKeyAsync(CancellationToken cancellationToken = default) =>
+        GetSecretAsync(GroqApiKeySettingKey, "GROQ_API_KEY", "GroqApiKey", cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<bool> HasGroqApiKeyAsync(CancellationToken cancellationToken = default) =>
+        !string.IsNullOrWhiteSpace(await GetGroqApiKeyAsync(cancellationToken).ConfigureAwait(false));
+
+    /// <inheritdoc />
+    public Task SaveOpenRouterApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default) =>
+        SaveSecretAsync(OpenRouterApiKeySettingKey, apiKey, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<string?> GetOpenRouterApiKeyAsync(CancellationToken cancellationToken = default) =>
+        GetSecretAsync(OpenRouterApiKeySettingKey, "OPENROUTER_API_KEY", "OpenRouterApiKey", cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<bool> HasOpenRouterApiKeyAsync(CancellationToken cancellationToken = default) =>
+        !string.IsNullOrWhiteSpace(await GetOpenRouterApiKeyAsync(cancellationToken).ConfigureAwait(false));
+
+    private async Task SaveSecretAsync(string settingKey, string? apiKey, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            await _settingsRepository.RemoveSettingAsync(GroqApiKeySettingKey, cancellationToken).ConfigureAwait(false);
+            await _settingsRepository.RemoveSettingAsync(settingKey, cancellationToken).ConfigureAwait(false);
             return;
         }
 
         string encrypted = _secretProtector.Protect(apiKey.Trim());
-        await _settingsRepository.SetSettingAsync(GroqApiKeySettingKey, encrypted, cancellationToken).ConfigureAwait(false);
+        await _settingsRepository.SetSettingAsync(settingKey, encrypted, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <inheritdoc />
-    public async Task<string?> GetGroqApiKeyAsync(CancellationToken cancellationToken = default)
+    private async Task<string?> GetSecretAsync(
+        string settingKey,
+        string envVarName,
+        string localConfigKey,
+        CancellationToken cancellationToken)
     {
-        string? encrypted = await _settingsRepository.GetSettingAsync(GroqApiKeySettingKey, cancellationToken).ConfigureAwait(false);
+        string? encrypted = await _settingsRepository.GetSettingAsync(settingKey, cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(encrypted))
         {
             try
@@ -75,11 +120,48 @@ public sealed class AiSettingsService : IAiSettingsService
             }
         }
 
-        string? envKey = Environment.GetEnvironmentVariable("GROQ_API_KEY");
+        string? localConfigSecret = await TryReadLocalConfigSecretAsync(localConfigKey, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(localConfigSecret))
+        {
+            return localConfigSecret;
+        }
+
+        string? envKey = Environment.GetEnvironmentVariable(envVarName);
         return string.IsNullOrWhiteSpace(envKey) ? null : envKey.Trim();
     }
 
-    /// <inheritdoc />
-    public async Task<bool> HasGroqApiKeyAsync(CancellationToken cancellationToken = default) =>
-        !string.IsNullOrWhiteSpace(await GetGroqApiKeyAsync(cancellationToken).ConfigureAwait(false));
+    private async Task<string?> TryReadLocalConfigSecretAsync(string key, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(_localConfigPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            await using FileStream stream = File.OpenRead(_localConfigPath);
+            using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            if (doc.RootElement.TryGetProperty("Nexora", out JsonElement nexoraSection)
+                && nexoraSection.TryGetProperty(key, out JsonElement nestedVal)
+                && nestedVal.ValueKind == JsonValueKind.String)
+            {
+                string? secret = nestedVal.GetString();
+                return string.IsNullOrWhiteSpace(secret) ? null : secret.Trim();
+            }
+
+            if (doc.RootElement.TryGetProperty(key, out JsonElement rootVal)
+                && rootVal.ValueKind == JsonValueKind.String)
+            {
+                string? secret = rootVal.GetString();
+                return string.IsNullOrWhiteSpace(secret) ? null : secret.Trim();
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 }

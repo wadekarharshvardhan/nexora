@@ -13,19 +13,31 @@ public enum LlmProviderKind
     /// <summary>
     /// Direct Groq OpenAI-compatible API (no local Ollama required; requires user API key and explicit cloud opt-in).
     /// </summary>
-    Groq = 1
+    Groq = 1,
+
+    /// <summary>
+    /// Direct OpenRouter API (e.g. liquid/lfm-3-1.7b:free; requires user API key and explicit cloud opt-in).
+    /// </summary>
+    OpenRouter = 2
 }
 
 /// <summary>
 /// Persisted configuration for local and optional direct cloud language model providers.
 /// </summary>
 public sealed record AiProviderSettings(
-    LlmProviderKind ActiveProvider = LlmProviderKind.Ollama,
+    LlmProviderKind ActiveProvider = LlmProviderKind.OpenRouter,
     string OllamaBaseUrl = "http://localhost:11434",
     string OllamaModel = "qwen3.5:4b",
     string GroqBaseUrl = "https://api.groq.com/openai/v1",
     string GroqModel = "llama-3.3-70b-versatile",
-    bool AllowCloudInference = false);
+    bool AllowCloudInference = false,
+    string OpenRouterBaseUrl = "https://openrouter.ai/api/v1",
+    string OpenRouterModel = "liquid/lfm-3-1.7b:free",
+    string? CustomSystemPrompt = null)
+{
+    public const string DefaultSystemContext =
+        "Always give concise, clear explanations and write code in Python by default (use another programming language only when necessary or explicitly requested). Prefer O(n) linear or better time complexity whenever achievable, and keep code short, logically sound, and authentic.";
+}
 
 /// <summary>
 /// Controls how the central Assistant panel frames responses.

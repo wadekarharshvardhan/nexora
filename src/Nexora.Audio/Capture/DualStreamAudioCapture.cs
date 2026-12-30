@@ -27,7 +27,7 @@ public sealed class DualStreamAudioCapture : IAudioCapture
         BoundedChannelOptions options = new(ChannelCapacity)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
-            SingleWriter = true,
+            SingleWriter = false,
             SingleReader = false
         };
 

@@ -10,8 +10,8 @@ using Nexora.Core.Models;
 namespace Nexora.App.ViewModels;
 
 /// <summary>
-/// Manages local Ollama vs direct Groq API settings (with DPAPI key storage and explicit opt-in)
-/// and streams answers directly from the active language model.
+/// Manages OpenRouter (default: LiquidAI LFM3-1.7B), Groq, and local Ollama settings
+/// with DPAPI-encrypted API key storage.
 /// </summary>
 public sealed partial class AiAssistantViewModel : ObservableObject
 {
@@ -21,9 +21,19 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     private readonly ILogger<AiAssistantViewModel> _logger;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsOpenRouterSelected))]
     [NotifyPropertyChangedFor(nameof(IsOllamaSelected))]
     [NotifyPropertyChangedFor(nameof(IsGroqSelected))]
-    private LlmProviderKind _selectedProvider = LlmProviderKind.Ollama;
+    private LlmProviderKind _selectedProvider = LlmProviderKind.OpenRouter;
+
+    [ObservableProperty]
+    private string _openRouterModel = "liquid/lfm-3-1.7b:free";
+
+    [ObservableProperty]
+    private string _openRouterApiKeyInput = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasSavedOpenRouterKey;
 
     [ObservableProperty]
     private string _ollamaBaseUrl = "http://localhost:11434";
@@ -44,20 +54,24 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     private bool _allowCloudInference;
 
     [ObservableProperty]
+    private string _customSystemPrompt = AiProviderSettings.DefaultSystemContext;
+
+    [ObservableProperty]
     private string _questionText = string.Empty;
 
     [ObservableProperty]
     private string _answerText = string.Empty;
 
     [ObservableProperty]
-    private string _evidenceSummary = "No answer generated yet.";
+    private string _evidenceSummary = "Direct Q&A mode.";
 
     [ObservableProperty]
-    private string _statusMessage = "Local Ollama is default. To run without Ollama, select Groq, add your API key, and enable cloud opt-in.";
+    private string _statusMessage = "Paste your OpenRouter API key below, enable cloud opt-in, and click Save AI Settings.";
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearGroqKeyCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearOpenRouterKeyCommand))]
     [NotifyCanExecuteChangedFor(nameof(GenerateAnswerCommand))]
     private bool _isBusy;
 
@@ -75,8 +89,14 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     public IReadOnlyList<LlmProviderKind> AvailableProviders { get; } =
     [
-        LlmProviderKind.Ollama,
-        LlmProviderKind.Groq
+        LlmProviderKind.OpenRouter,
+        LlmProviderKind.Groq,
+        LlmProviderKind.Ollama
+    ];
+
+    public IReadOnlyList<string> SuggestedOpenRouterModels { get; } =
+    [
+        "liquid/lfm-3-1.7b:free"
     ];
 
     public IReadOnlyList<string> SuggestedGroqModels { get; } =
@@ -87,6 +107,18 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     ];
 
     public ObservableCollection<string> CitedSources { get; } = [];
+
+    public bool IsOpenRouterSelected
+    {
+        get => SelectedProvider == LlmProviderKind.OpenRouter;
+        set
+        {
+            if (value)
+            {
+                SelectedProvider = LlmProviderKind.OpenRouter;
+            }
+        }
+    }
 
     public bool IsOllamaSelected
     {
@@ -119,10 +151,15 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     {
         AiProviderSettings settings = await _aiSettingsService.GetSettingsAsync(cancellationToken);
         SelectedProvider = settings.ActiveProvider;
+        OpenRouterModel = settings.OpenRouterModel;
         OllamaBaseUrl = settings.OllamaBaseUrl;
         OllamaModel = settings.OllamaModel;
         GroqModel = settings.GroqModel;
         AllowCloudInference = settings.AllowCloudInference;
+        CustomSystemPrompt = string.IsNullOrWhiteSpace(settings.CustomSystemPrompt)
+            ? AiProviderSettings.DefaultSystemContext
+            : settings.CustomSystemPrompt;
+        HasSavedOpenRouterKey = await _aiSettingsService.HasOpenRouterApiKeyAsync(cancellationToken);
         HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
     }
 
@@ -132,22 +169,38 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            AiProviderSettings updated = BuildProviderSettings();
-            await _aiSettingsService.SaveSettingsAsync(updated, cancellationToken);
+            await SaveSettingsCoreWithoutBusyAsync(cancellationToken);
 
-            if (!string.IsNullOrWhiteSpace(GroqApiKeyInput))
+            StatusMessage = SelectedProvider switch
             {
-                await _aiSettingsService.SaveGroqApiKeyAsync(GroqApiKeyInput, cancellationToken);
-                GroqApiKeyInput = string.Empty;
-            }
+                LlmProviderKind.OpenRouter => AllowCloudInference && HasSavedOpenRouterKey
+                    ? $"Saved OpenRouter API settings (model: {OpenRouterModel}). Ready without Ollama."
+                    : "Saved OpenRouter settings. Paste your OpenRouter API key and check the cloud opt-in box before generating.",
+                LlmProviderKind.Groq => AllowCloudInference && HasSavedGroqKey
+                    ? $"Saved Groq settings (model: {GroqModel}). Ready to answer directly without Ollama."
+                    : "Saved Groq settings. Make sure both your Groq API key and cloud opt-in checkbox are enabled before generating.",
+                _ => $"Saved local Ollama settings (model: {OllamaModel})."
+            };
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
 
-            HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
+    [RelayCommand]
+    private void ResetDefaultContext() => CustomSystemPrompt = AiProviderSettings.DefaultSystemContext;
 
-            StatusMessage = SelectedProvider == LlmProviderKind.Groq
-                ? (AllowCloudInference && HasSavedGroqKey
-                    ? $"Saved Groq settings (model: {updated.GroqModel}). Ready to answer directly without Ollama."
-                    : "Saved Groq settings. Make sure both your Groq API key and cloud opt-in checkbox are enabled before generating.")
-                : $"Saved local Ollama settings (model: {updated.OllamaModel}).";
+    [RelayCommand(CanExecute = nameof(CanExecute))]
+    private async Task ClearOpenRouterKeyAsync(CancellationToken cancellationToken)
+    {
+        IsBusy = true;
+        try
+        {
+            await _aiSettingsService.SaveOpenRouterApiKeyAsync(null, cancellationToken);
+            OpenRouterApiKeyInput = string.Empty;
+            HasSavedOpenRouterKey = await _aiSettingsService.HasOpenRouterApiKeyAsync(cancellationToken);
+            StatusMessage = "Removed stored OpenRouter API key.";
         }
         finally
         {
@@ -177,7 +230,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     {
         if (string.IsNullOrWhiteSpace(QuestionText))
         {
-            StatusMessage = "Enter an interview question first.";
+            StatusMessage = "Enter a question first.";
             return;
         }
 
@@ -187,11 +240,10 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
         try
         {
-            // Persist unsaved edits on provider/model/key before calling the model.
             await SaveSettingsCoreWithoutBusyAsync(cancellationToken);
 
             QuestionClassification classification = new(QuestionCategory.Technical, 1.0, []);
-            EvidenceSummary = "Direct Q&A mode (no profile or PDF context used).";
+            EvidenceSummary = "Direct Q&A mode.";
 
             LanguageModelRequest request = new(
                 QuestionText,
@@ -209,9 +261,12 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
             _uiDispatcher.Invoke(() =>
             {
-                StatusMessage = SelectedProvider == LlmProviderKind.Groq
-                    ? $"Generated answer via Groq ({GroqModel})."
-                    : $"Generated answer via local Ollama ({OllamaModel}).";
+                StatusMessage = SelectedProvider switch
+                {
+                    LlmProviderKind.OpenRouter => $"Generated answer via OpenRouter ({OpenRouterModel}).",
+                    LlmProviderKind.Groq => $"Generated answer via Groq ({GroqModel}).",
+                    _ => $"Generated answer via local Ollama ({OllamaModel})."
+                };
             });
         }
         catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
@@ -230,12 +285,20 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         AiProviderSettings updated = BuildProviderSettings();
         await _aiSettingsService.SaveSettingsAsync(updated, cancellationToken);
 
+        if (!string.IsNullOrWhiteSpace(OpenRouterApiKeyInput))
+        {
+            await _aiSettingsService.SaveOpenRouterApiKeyAsync(OpenRouterApiKeyInput, cancellationToken);
+            OpenRouterApiKeyInput = string.Empty;
+        }
+
         if (!string.IsNullOrWhiteSpace(GroqApiKeyInput))
         {
             await _aiSettingsService.SaveGroqApiKeyAsync(GroqApiKeyInput, cancellationToken);
             GroqApiKeyInput = string.Empty;
-            HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
         }
+
+        HasSavedOpenRouterKey = await _aiSettingsService.HasOpenRouterApiKeyAsync(cancellationToken);
+        HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
     }
 
     private AiProviderSettings BuildProviderSettings() =>
@@ -245,7 +308,10 @@ public sealed partial class AiAssistantViewModel : ObservableObject
             string.IsNullOrWhiteSpace(OllamaModel) ? "qwen3.5:4b" : OllamaModel.Trim(),
             "https://api.groq.com/openai/v1",
             string.IsNullOrWhiteSpace(GroqModel) ? "llama-3.3-70b-versatile" : GroqModel.Trim(),
-            AllowCloudInference);
+            AllowCloudInference,
+            "https://openrouter.ai/api/v1",
+            string.IsNullOrWhiteSpace(OpenRouterModel) ? "liquid/lfm-3-1.7b:free" : OpenRouterModel.Trim(),
+            string.IsNullOrWhiteSpace(CustomSystemPrompt) ? null : CustomSystemPrompt.Trim());
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Language model generation failed for provider {Provider}.")]
     private static partial void LogGenerationFailed(ILogger logger, LlmProviderKind provider, Exception exception);

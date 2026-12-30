@@ -36,4 +36,8 @@ public interface IAiSettingsService
     Task SaveGroqApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default);
     Task<string?> GetGroqApiKeyAsync(CancellationToken cancellationToken = default);
     Task<bool> HasGroqApiKeyAsync(CancellationToken cancellationToken = default);
+
+    Task SaveOpenRouterApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default);
+    Task<string?> GetOpenRouterApiKeyAsync(CancellationToken cancellationToken = default);
+    Task<bool> HasOpenRouterApiKeyAsync(CancellationToken cancellationToken = default);
 }

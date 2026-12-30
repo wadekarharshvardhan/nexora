@@ -5,22 +5,25 @@ using Nexora.Core.Models;
 namespace Nexora.Ai.Providers;
 
 /// <summary>
-/// Routes generation requests to local Ollama (default) or direct Groq API based on current settings.
+/// Routes generation requests to OpenRouter API (default), Groq API, or local Ollama based on current settings.
 /// </summary>
 public sealed class RoutingLanguageModel : ILanguageModel
 {
     private readonly IAiSettingsService _settingsService;
     private readonly OllamaChatLanguageModel _ollamaModel;
     private readonly GroqLanguageModel _groqModel;
+    private readonly OpenRouterLanguageModel? _openRouterModel;
 
     public RoutingLanguageModel(
         IAiSettingsService settingsService,
         OllamaChatLanguageModel ollamaModel,
-        GroqLanguageModel groqModel)
+        GroqLanguageModel groqModel,
+        OpenRouterLanguageModel? openRouterModel = null)
     {
         _settingsService = settingsService ?? throw new ArgumentNullException(nameof(settingsService));
         _ollamaModel = ollamaModel ?? throw new ArgumentNullException(nameof(ollamaModel));
         _groqModel = groqModel ?? throw new ArgumentNullException(nameof(groqModel));
+        _openRouterModel = openRouterModel;
     }
 
     /// <inheritdoc />
@@ -47,6 +50,11 @@ public sealed class RoutingLanguageModel : ILanguageModel
     private async Task<ILanguageModel> ResolveActiveModelAsync(CancellationToken cancellationToken)
     {
         AiProviderSettings settings = await _settingsService.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
-        return settings.ActiveProvider == LlmProviderKind.Groq ? _groqModel : _ollamaModel;
+        return settings.ActiveProvider switch
+        {
+            LlmProviderKind.OpenRouter when _openRouterModel is not null => _openRouterModel,
+            LlmProviderKind.Groq => _groqModel,
+            _ => _ollamaModel
+        };
     }
 }

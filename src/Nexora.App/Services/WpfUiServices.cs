@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace Nexora.App.Services;
@@ -20,6 +21,20 @@ public sealed class WpfUiDispatcher : IUiDispatcher
         }
 
         app.Dispatcher.Invoke(action);
+    }
+
+    public void Post(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        Application? app = Application.Current;
+        if (app?.Dispatcher is null || app.Dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        app.Dispatcher.BeginInvoke(DispatcherPriority.Render, action);
     }
 }
 
@@ -87,12 +102,12 @@ public sealed class WpfClipboardService : IClipboardService
 /// </summary>
 public sealed class WpfThemeService : IThemeService
 {
-    public AppThemeMode CurrentTheme { get; private set; } = AppThemeMode.Light;
+    public AppThemeMode CurrentTheme { get; private set; } = AppThemeMode.Dark;
     public bool IsHighContrast => CurrentTheme == AppThemeMode.HighContrast;
     public bool IsLightTheme => CurrentTheme == AppThemeMode.Light;
 
     public void ApplyTheme(bool highContrast) =>
-        ApplyTheme(highContrast ? AppThemeMode.HighContrast : AppThemeMode.Light);
+        ApplyTheme(highContrast ? AppThemeMode.HighContrast : AppThemeMode.Dark);
 
     public void ApplyTheme(AppThemeMode themeMode)
     {
@@ -106,9 +121,9 @@ public sealed class WpfThemeService : IThemeService
 
         string relativePath = themeMode switch
         {
-            AppThemeMode.Light => "Themes/LightGlassTheme.xaml",
-            AppThemeMode.HighContrast => "Themes/HighContrastTheme.xaml",
-            _ => "Themes/DarkGlassTheme.xaml"
+            AppThemeMode.Light => "/Nexora.App;component/Themes/LightGlassTheme.xaml",
+            AppThemeMode.HighContrast => "/Nexora.App;component/Themes/HighContrastTheme.xaml",
+            _ => "/Nexora.App;component/Themes/DarkGlassTheme.xaml"
         };
 
         ResourceDictionary nextTheme = new()

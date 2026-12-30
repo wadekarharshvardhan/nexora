@@ -24,5 +24,6 @@ public sealed class MicrophoneAudioSource : WasapiAudioSourceBase
     protected override WasapiRecorder BuildRecorder(MMDevice device) =>
         new WasapiRecorderBuilder()
             .WithDevice(device)
+            .WithBufferLength(20)
             .Build();
 }

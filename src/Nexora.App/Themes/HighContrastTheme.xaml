@@ -11,6 +11,7 @@
     <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#000000" />
     <SolidColorBrush x:Key="GlassPanelBrush" Color="#080808" />
     <SolidColorBrush x:Key="GlassCardBrush" Color="#101010" />
+    <SolidColorBrush x:Key="ElevatedSurfaceBrush" Color="#141414" />
     <SolidColorBrush x:Key="HudPillSurfaceBrush" Color="#0A0A0A" />
     <SolidColorBrush x:Key="HudCardSurfaceBrush" Color="#080808" />
     <SolidColorBrush x:Key="HudOverlayBackdropBrush" Color="#CC000000" />
@@ -37,6 +38,7 @@
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="#E2E8F0" />
     <SolidColorBrush x:Key="TextMutedBrush" Color="#CBD5E1" />
 
+    <SolidColorBrush x:Key="SuccessBrush" Color="#00FF66" />
     <SolidColorBrush x:Key="RecordingBrush" Color="#FF0000" />
     <SolidColorBrush x:Key="PausedBrush" Color="#FFCC00" />
     <SolidColorBrush x:Key="IdleBadgeBrush" Color="#1A1A1A" />
@@ -298,13 +300,27 @@
                             </ToggleButton.Template>
                         </ToggleButton>
 
-                        <ContentPresenter IsHitTestVisible="False"
+                        <ContentPresenter x:Name="ContentSite"
+                                          IsHitTestVisible="False"
                                           Content="{TemplateBinding SelectionBoxItem}"
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                           ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                           Margin="10,2,26,2"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+
+                        <TextBox x:Name="PART_EditableTextBox"
+                                 Style="{x:Null}"
+                                 Visibility="Hidden"
+                                 IsReadOnly="{TemplateBinding IsReadOnly}"
+                                 Background="Transparent"
+                                 Foreground="#FFFFFF"
+                                 CaretBrush="#FFFFFF"
+                                 BorderThickness="0"
+                                 Padding="0"
+                                 Margin="10,2,28,2"
+                                 VerticalAlignment="Center"
+                                 Focusable="True" />
 
                         <Popup Placement="Bottom"
                                IsOpen="{TemplateBinding IsDropDownOpen}"
@@ -326,6 +342,11 @@
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter Property="IsTabStop" Value="False" />
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden" />
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.65" />
                         </Trigger>

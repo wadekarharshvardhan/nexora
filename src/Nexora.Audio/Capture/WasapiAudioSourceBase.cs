@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
@@ -16,6 +17,12 @@ namespace Nexora.Audio.Capture;
 /// </summary>
 public abstract partial class WasapiAudioSourceBase : IAudioSource
 {
+    private const int SilenceFrameBytes32Ms = 1024; // 512 samples (32 ms) * 2 bytes at 16 kHz mono PCM16
+    private static readonly byte[] SilenceFrameBuffer32Ms = new byte[SilenceFrameBytes32Ms];
+    // Wait long enough (200 ms) so normal WASAPI jitter never injects zero-sample holes into active speech.
+    private static readonly TimeSpan IdleSilenceThreshold = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan IdleSilenceInterval = TimeSpan.FromMilliseconds(32);
+
     private readonly NAudioDeviceEnumerator _deviceEnumerator;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
@@ -34,6 +41,12 @@ public abstract partial class WasapiAudioSourceBase : IAudioSource
 
     public abstract AudioSourceKind SourceKind { get; }
     protected abstract DataFlow EndpointFlow { get; }
+
+    /// <summary>
+    /// When true, injects silent 32 ms frames while no WASAPI packets arrive so downstream VAD
+    /// completes hangover cleanly even when loopback output goes completely silent.
+    /// </summary>
+    protected virtual bool EmitSilenceWhenIdle => false;
 
     public bool IsCapturing => _isCapturing;
     public string? ActiveDeviceId { get; private set; }
@@ -133,14 +146,30 @@ public abstract partial class WasapiAudioSourceBase : IAudioSource
         while (!cancellationToken.IsCancellationRequested)
         {
             WasapiRecorder? recorder = null;
+            CancellationTokenSource? keepaliveCts = null;
+            Task? keepaliveTask = null;
+
             try
             {
                 using MMDevice device = _deviceEnumerator.ResolveDevice(EndpointFlow, deviceId);
                 recorder = BuildRecorder(device);
                 LogSourceStarted(_logger, SourceKind, device.FriendlyName, recorder.WaveFormat.SampleRate, recorder.WaveFormat.Channels);
 
+                long lastPacketTimestamp = Stopwatch.GetTimestamp();
+                if (EmitSilenceWhenIdle)
+                {
+                    keepaliveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    keepaliveTask = RunIdleSilenceKeepaliveAsync(
+                        targetChannel,
+                        () => Volatile.Read(ref lastPacketTimestamp),
+                        () => Volatile.Write(ref lastPacketTimestamp, Stopwatch.GetTimestamp()),
+                        keepaliveCts.Token);
+                }
+
                 await foreach (AudioBuffer audioBuffer in recorder.CaptureAsync(cancellationToken).ConfigureAwait(false))
                 {
+                    Volatile.Write(ref lastPacketTimestamp, Stopwatch.GetTimestamp());
+
                     if (audioBuffer.Data.IsEmpty)
                     {
                         continue;
@@ -186,6 +215,24 @@ public abstract partial class WasapiAudioSourceBase : IAudioSource
             }
             finally
             {
+                if (keepaliveCts is not null)
+                {
+                    await keepaliveCts.CancelAsync().ConfigureAwait(false);
+                    if (keepaliveTask is not null)
+                    {
+                        try
+                        {
+                            await keepaliveTask.ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // Expected when closing capture or restarting stream.
+                        }
+                    }
+
+                    keepaliveCts.Dispose();
+                }
+
                 if (recorder is not null)
                 {
                     await recorder.DisposeAsync().ConfigureAwait(false);
@@ -208,6 +255,37 @@ public abstract partial class WasapiAudioSourceBase : IAudioSource
             }
 
             break;
+        }
+    }
+
+    private async Task RunIdleSilenceKeepaliveAsync(
+        ChannelWriter<AudioFrame> targetChannel,
+        Func<long> readLastPacketTimestamp,
+        Action touchPacketTimestamp,
+        CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            await Task.Delay(IdleSilenceInterval, cancellationToken).ConfigureAwait(false);
+
+            if (!_isCapturing)
+            {
+                continue;
+            }
+
+            if (Stopwatch.GetElapsedTime(readLastPacketTimestamp()) < IdleSilenceThreshold)
+            {
+                continue;
+            }
+
+            touchPacketTimestamp();
+            targetChannel.TryWrite(new AudioFrame(
+                SourceKind,
+                SilenceFrameBuffer32Ms,
+                Pcm16MonoConverter.TargetSampleRate,
+                Pcm16MonoConverter.TargetChannels,
+                0.0,
+                DateTimeOffset.UtcNow));
         }
     }
 

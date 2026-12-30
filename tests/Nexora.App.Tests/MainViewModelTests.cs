@@ -90,9 +90,10 @@ public sealed class MainViewModelTests
             llm.StreamAnswerAsync(Arg.Is<LanguageModelRequest>(r => r.Mode == AssistantMode.TechnicalExplanation), Arg.Any<CancellationToken>())
                 .Returns(StreamTokens("Technical deep dive: HTTP servers carry no session state."));
 
-            // 1. Initialize clears any legacy saved profile setting
+            // 1. Initialize clears any legacy saved profile setting and displays OpenRouter LFM3-1.7B badge
             await vm.InitializeAsync();
             await settings.Received(1).RemoveSettingAsync("candidate.profile", Arg.Any<CancellationToken>());
+            vm.ModelStatusBadge.Should().Be("OpenRouter • LFM3-1.7B");
 
             // 2. Start session
             await vm.StartCaptureCommand.ExecuteAsync(null);
@@ -182,6 +183,43 @@ public sealed class MainViewModelTests
         partial.Should().ContainSingle();
         partial[0].IsCodeBlock.Should().BeTrue();
         partial[0].Language.Should().Be("csharp");
+
+        // Bold keywords and inline code spans should be preserved as TextRun spans.
+        IReadOnlyList<AnswerBlock> boldParsed = FormattedAnswerParser.Parse("A **list** is **mutable**, while `tuple` is **immutable**.");
+        boldParsed.Should().ContainSingle();
+        boldParsed[0].Content.Should().Be("A list is mutable, while tuple is immutable.");
+        boldParsed[0].Inlines.Should().NotBeNull();
+        boldParsed[0].Inlines!.Should().Contain(r => r.IsBold && r.Text == "mutable");
+        boldParsed[0].Inlines!.Should().Contain(r => r.IsCode && r.Text == "tuple");
+    }
+
+    [Fact]
+    public void FormattedAnswerParser_ShouldParseMarkdownTablesAndStripItalics()
+    {
+        const string markdown = """
+            Comparison summary:
+
+            | Aspect | Binary Tree | Recursion |
+            | :--- | --- | --- |
+            | Definition | Hierarchical nodes | An *algorithmic technique* |
+            | Complexity | Average $O(\log n)$ | Linear $O(n)$ |
+            """;
+
+        IReadOnlyList<AnswerBlock> blocks = FormattedAnswerParser.Parse(markdown);
+
+        blocks.Should().HaveCount(2);
+        blocks[0].Kind.Should().Be(AnswerBlockKind.Paragraph);
+        blocks[0].Content.Should().Be("Comparison summary:");
+
+        AnswerBlock table = blocks[1];
+        table.Kind.Should().Be(AnswerBlockKind.Table);
+        table.IsTable.Should().BeTrue();
+        table.Rows.Should().HaveCount(3);
+        table.Rows![0].IsHeader.Should().BeTrue();
+        table.Rows[0].Cells.Should().Equal("Aspect", "Binary Tree", "Recursion");
+        table.Rows[1].IsHeader.Should().BeFalse();
+        table.Rows[1].Cells.Should().Equal("Definition", "Hierarchical nodes", "An algorithmic technique");
+        table.Rows[2].Cells[2].Should().Be("Linear O(n)");
     }
 
     [Fact]
@@ -190,11 +228,6 @@ public sealed class MainViewModelTests
         (MainViewModel vm, _, _, _, _, _, _, _) = CreateSubject();
         await using (vm)
         {
-            vm.ActiveThemeMode.Should().Be(AppThemeMode.Light);
-            vm.IsLightTheme.Should().BeTrue();
-            vm.ThemeToggleLabel.Should().Be("Dark");
-
-            vm.ToggleLightDarkThemeCommand.Execute(null);
             vm.ActiveThemeMode.Should().Be(AppThemeMode.Dark);
             vm.IsLightTheme.Should().BeFalse();
             vm.ThemeToggleLabel.Should().Be("Light");
@@ -202,6 +235,11 @@ public sealed class MainViewModelTests
             vm.ToggleLightDarkThemeCommand.Execute(null);
             vm.ActiveThemeMode.Should().Be(AppThemeMode.Light);
             vm.IsLightTheme.Should().BeTrue();
+            vm.ThemeToggleLabel.Should().Be("Dark");
+
+            vm.ToggleLightDarkThemeCommand.Execute(null);
+            vm.ActiveThemeMode.Should().Be(AppThemeMode.Dark);
+            vm.IsLightTheme.Should().BeFalse();
         }
     }
 
@@ -227,6 +265,12 @@ public sealed class MainViewModelTests
 
             vm.ToggleTranscriptDrawerCommand.Execute(null);
             vm.IsTranscriptDrawerOpen.Should().BeTrue();
+
+            vm.TranscriptItems.Add(new TranscriptItemViewModel(Guid.NewGuid(), AudioSourceKind.SystemAudio, DateTimeOffset.UtcNow, "Hello", true));
+            vm.HasTranscriptItems.Should().BeTrue();
+            vm.ClearTranscriptCommand.Execute(null);
+            vm.HasTranscriptItems.Should().BeFalse();
+            vm.WaveformBars.Should().HaveCount(16);
 
             vm.StreamedAnswer = "Intro\n```csharp\nreturn 42;\n```\nOutro";
             vm.AnswerBlocks.Should().HaveCount(3);

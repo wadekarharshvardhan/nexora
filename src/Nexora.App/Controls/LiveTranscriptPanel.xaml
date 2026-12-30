@@ -1,0 +1,237 @@
+<UserControl x:Class="Nexora.App.Controls.LiveTranscriptPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:Nexora.App.Behaviors">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+    </UserControl.Resources>
+
+    <Border Background="{DynamicResource GlassCardBrush}"
+            BorderBrush="{DynamicResource GlassBorderBrush}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="14">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Header: Live Indicator + Title + Clear + Close -->
+            <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,10">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,7,0">
+                        <Ellipse.Style>
+                            <Style TargetType="Ellipse">
+                                <Setter Property="Fill" Value="{DynamicResource TextMutedBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCapturing}" Value="True">
+                                        <Setter Property="Fill" Value="{DynamicResource SuccessBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                        <Setter Property="Fill" Value="{DynamicResource PausedBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Ellipse.Style>
+                    </Ellipse>
+                    <TextBlock Text="Live Transcript"
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Clear"
+                            Command="{Binding ClearTranscriptCommand}"
+                            Style="{StaticResource HudPillButtonStyle}"
+                            Padding="9,3"
+                            FontSize="11"
+                            Margin="0,0,6,0"
+                            ToolTip="Clear live transcript entries"
+                            AutomationProperties.Name="Clear Transcript" />
+                    <Button Content="Close"
+                            Command="{Binding CloseTranscriptDrawerCommand}"
+                            Style="{StaticResource HudPillButtonStyle}"
+                            Padding="9,3"
+                            FontSize="11"
+                            AutomationProperties.Name="Close Transcript Drawer" />
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Real-Time Audio Amplitude Waveform (bound directly to actual WASAPI RMS levels) -->
+            <Border Grid.Row="1"
+                    Background="{DynamicResource InputSurfaceBrush}"
+                    BorderBrush="{DynamicResource GlassBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="10,7"
+                    Margin="0,0,0,10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <TextBlock Text="{Binding VadStatus}"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" />
+                    </StackPanel>
+
+                    <ItemsControl Grid.Column="1"
+                                  ItemsSource="{Binding WaveformBars}"
+                                  Height="26"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center"
+                                  AutomationProperties.Name="Real-Time Audio Waveform">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Width="3"
+                                        Height="{Binding}"
+                                        CornerRadius="1.5"
+                                        Margin="1.5,0"
+                                        VerticalAlignment="Center"
+                                        Background="{DynamicResource AccentPrimaryBrush}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                        <TextBlock Text="M" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource MicBadgeFgBrush}" Margin="0,0,4,0" />
+                        <ProgressBar Minimum="0" Maximum="100" Value="{Binding MicrophoneLevel, Mode=OneWay}"
+                                     Width="22" Height="4" Foreground="{DynamicResource SuccessBrush}" Margin="0,0,6,0" />
+                        <TextBlock Text="S" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SystemBadgeFgBrush}" Margin="0,0,4,0" />
+                        <ProgressBar Minimum="0" Maximum="100" Value="{Binding SystemAudioLevel, Mode=OneWay}"
+                                     Width="22" Height="4" Foreground="{DynamicResource AccentPrimaryBrush}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Empty state when no utterances captured yet -->
+            <StackPanel Grid.Row="2"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Margin="16">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasTranscriptItems}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <TextBlock Text="Waiting for audio"
+                           FontSize="13.5"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           HorizontalAlignment="Center"
+                           Margin="0,0,0,4" />
+                <TextBlock Text="Start capture to monitor Microphone and System Audio separately in real time."
+                           FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           TextWrapping="Wrap"
+                           TextAlignment="Center" />
+            </StackPanel>
+
+            <!-- Virtualized Chronological Transcript List (pauses auto-scroll when user scrolls up) -->
+            <ListBox Grid.Row="2"
+                     ItemsSource="{Binding TranscriptItems}"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     VirtualizingPanel.IsVirtualizing="True"
+                     VirtualizingPanel.VirtualizationMode="Recycling"
+                     behaviors:AutoScrollBehavior.AutoScrollToEnd="True"
+                     AutomationProperties.Name="Live Transcript List">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Margin" Value="0,0,0,8" />
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <ContentPresenter />
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border Background="{DynamicResource InputSurfaceBrush}"
+                                BorderBrush="{DynamicResource GlassBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="9"
+                                Padding="10">
+                            <StackPanel>
+                                <DockPanel LastChildFill="False" Margin="0,0,0,5">
+                                    <Border DockPanel.Dock="Left" CornerRadius="4" Padding="6,2" Margin="0,0,7,0">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="{DynamicResource SystemBadgeBgBrush}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsMicrophone}" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource MicBadgeBgBrush}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <TextBlock Text="{Binding SourceLabel}" FontSize="10.5" FontWeight="SemiBold">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{DynamicResource SystemBadgeFgBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsMicrophone}" Value="True">
+                                                            <Setter Property="Foreground" Value="{DynamicResource MicBadgeFgBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Border>
+                                    <TextBlock DockPanel.Dock="Left"
+                                               Text="{Binding TimestampText}"
+                                               FontSize="10.5"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               VerticalAlignment="Center" />
+                                    <Button DockPanel.Dock="Right"
+                                            Content="Ask"
+                                            Command="{Binding DataContext.UseTranscriptItemAsQuestionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}"
+                                            Style="{StaticResource HudPillButtonStyle}"
+                                            Padding="8,2"
+                                            FontSize="10.5"
+                                            AutomationProperties.Name="Use Transcript Segment as Question" />
+                                </DockPanel>
+                                <TextBlock Text="{Binding Text}"
+                                           TextWrapping="Wrap"
+                                           FontSize="12.5"
+                                           LineHeight="18"
+                                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                                <TextBlock Text="{Binding DiarizationDisplay}"
+                                           Visibility="{Binding HasDiarizationHint, Converter={StaticResource BoolToVisibility}}"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Grid>
+    </Border>
+</UserControl>
