@@ -17,6 +17,7 @@ public static class AiServiceCollectionExtensions
 
         services.AddSingleton<ISecretProtector, DpapiSecretProtector>();
         services.AddSingleton<IAiSettingsService, AiSettingsService>();
+        services.AddSingleton<IOllamaModelManager, OllamaModelManager>();
         services.AddSingleton<OllamaChatLanguageModel>();
         services.AddSingleton<GroqLanguageModel>();
         services.AddSingleton<OpenRouterLanguageModel>();

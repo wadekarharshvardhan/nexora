@@ -45,3 +45,26 @@ public interface IAiSettingsService
     Task<string?> GetG4fApiKeyAsync(CancellationToken cancellationToken = default);
     Task<bool> HasG4fApiKeyAsync(CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// Reports incremental download progress when pulling an Ollama model locally.
+/// </summary>
+public sealed record OllamaModelPullProgress(
+    string Status,
+    double? PercentComplete);
+
+/// <summary>
+/// Discovers locally installed Ollama models and pulls additional models in-app via Ollama's HTTP API.
+/// </summary>
+public interface IOllamaModelManager
+{
+    Task<IReadOnlyList<string>> ListInstalledModelsAsync(
+        string baseUrl,
+        CancellationToken cancellationToken = default);
+
+    Task PullModelAsync(
+        string baseUrl,
+        string modelName,
+        IProgress<OllamaModelPullProgress>? progress = null,
+        CancellationToken cancellationToken = default);
+}

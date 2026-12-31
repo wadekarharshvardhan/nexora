@@ -581,6 +581,49 @@ public sealed class AiProviderTests
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Provider rate limit reached*");
     }
 
+    [Fact]
+    public async Task OllamaModelManager_ShouldListInstalledModelsAndStreamPullProgress()
+    {
+        const string tagsJson = """{"models":[{"name":"qwen2.5-coder:1.5b"},{"name":"gemma3:4b"}]}""";
+        const string pullNdjson =
+            """{"status":"pulling manifest"}""" + "\n" +
+            """{"status":"downloading","completed":50,"total":100}""" + "\n" +
+            """{"status":"success"}""" + "\n";
+
+        using HttpClient httpClient = new(new StubHttpMessageHandler(req =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri?.AbsolutePath == "/api/tags")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(tagsJson, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (req.Method == HttpMethod.Post && req.RequestUri?.AbsolutePath == "/api/pull")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(pullNdjson, Encoding.UTF8, "application/x-ndjson")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+
+        using OllamaModelManager manager = new(NullLogger<OllamaModelManager>.Instance, httpClient);
+        IReadOnlyList<string> models = await manager.ListInstalledModelsAsync("http://localhost:11434");
+        models.Should().Equal("qwen2.5-coder:1.5b", "gemma3:4b");
+
+        List<OllamaModelPullProgress> updates = [];
+        IProgress<OllamaModelPullProgress> progress = new Progress<OllamaModelPullProgress>(u => updates.Add(u));
+        await manager.PullModelAsync("http://localhost:11434", "gemma3:4b", progress);
+        await Task.Delay(30);
+
+        updates.Should().Contain(u => u.PercentComplete == 50.0);
+        updates.Should().Contain(u => u.PercentComplete == 100.0);
+    }
+
     private sealed class AsyncStubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;

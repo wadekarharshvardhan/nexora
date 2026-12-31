@@ -171,12 +171,39 @@
                                             <TextBlock Text="Local Ollama Connection" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10" />
                                             <TextBlock Text="Endpoint URL" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                             <TextBox Text="{Binding OllamaBaseUrl, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBoxStyle}" Margin="0,0,0,10" />
-                                            <TextBlock Text="Model Name" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                                            <ComboBox ItemsSource="{Binding SuggestedOllamaModels}"
-                                                      Text="{Binding OllamaModel, UpdateSourceTrigger=PropertyChanged}"
-                                                      IsEditable="True"
-                                                      Height="32"
-                                                      AutomationProperties.Name="Ollama Model Name" />
+                                            <TextBlock Text="Model Name (type any Ollama tag or pick an installed/recommended model)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <ComboBox Grid.Column="0"
+                                                          ItemsSource="{Binding SuggestedOllamaModels}"
+                                                          Text="{Binding OllamaModel, UpdateSourceTrigger=PropertyChanged}"
+                                                          IsEditable="True"
+                                                          Height="32"
+                                                          AutomationProperties.Name="Ollama Model Name" />
+                                                <Button Grid.Column="1"
+                                                        Content="Refresh"
+                                                        Command="{Binding RefreshOllamaModelsCommand}"
+                                                        Style="{StaticResource GlassButtonStyle}"
+                                                        Margin="8,0,0,0"
+                                                        AutomationProperties.Name="Refresh Ollama Models" />
+                                                <Button Grid.Column="2"
+                                                        Content="Pull Model"
+                                                        Command="{Binding PullOllamaModelCommand}"
+                                                        Style="{StaticResource PrimaryAccentButtonStyle}"
+                                                        Padding="12,5"
+                                                        Margin="6,0,0,0"
+                                                        AutomationProperties.Name="Pull Ollama Model" />
+                                            </Grid>
+                                            <ProgressBar Minimum="0"
+                                                         Maximum="100"
+                                                         Value="{Binding OllamaPullProgress, Mode=OneWay}"
+                                                         Height="5"
+                                                         Foreground="{DynamicResource AccentPrimaryBrush}"
+                                                         Visibility="{Binding IsPullingOllamaModel, Converter={StaticResource BoolToVisibility}}" />
                                         </StackPanel>
                                     </Border>
 

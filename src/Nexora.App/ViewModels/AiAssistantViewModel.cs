@@ -19,6 +19,19 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     private readonly ILanguageModel _languageModel;
     private readonly IUiDispatcher _uiDispatcher;
     private readonly ILogger<AiAssistantViewModel> _logger;
+    private readonly IOllamaModelManager? _ollamaModelManager;
+
+    private static readonly string[] RecommendedOllamaCatalog =
+    [
+        "qwen2.5-coder:1.5b",
+        "qwen2.5:3b",
+        "gemma3:4b",
+        "qwen3.5:4b",
+        "llama3.2:3b",
+        "llama3.1:8b",
+        "deepseek-r1:7b",
+        "phi4-mini"
+    ];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsG4fSelected))]
@@ -83,22 +96,37 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RefreshOllamaModelsCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PullOllamaModelCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearG4fKeyCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearGroqKeyCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearOpenRouterKeyCommand))]
     [NotifyCanExecuteChangedFor(nameof(GenerateAnswerCommand))]
     private bool _isBusy;
 
+    [ObservableProperty]
+    private double _ollamaPullProgress;
+
+    [ObservableProperty]
+    private bool _isPullingOllamaModel;
+
     public AiAssistantViewModel(
         IAiSettingsService aiSettingsService,
         ILanguageModel languageModel,
         IUiDispatcher uiDispatcher,
-        ILogger<AiAssistantViewModel> logger)
+        ILogger<AiAssistantViewModel> logger,
+        IOllamaModelManager? ollamaModelManager = null)
     {
         _aiSettingsService = aiSettingsService ?? throw new ArgumentNullException(nameof(aiSettingsService));
         _languageModel = languageModel ?? throw new ArgumentNullException(nameof(languageModel));
         _uiDispatcher = uiDispatcher ?? throw new ArgumentNullException(nameof(uiDispatcher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _ollamaModelManager = ollamaModelManager;
+
+        foreach (string model in RecommendedOllamaCatalog)
+        {
+            SuggestedOllamaModels.Add(model);
+        }
     }
 
     public IReadOnlyList<LlmProviderKind> AvailableProviders { get; } =
@@ -128,11 +156,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         "liquid/lfm-3-1.7b:free"
     ];
 
-    public IReadOnlyList<string> SuggestedOllamaModels { get; } =
-    [
-        "qwen2.5-coder:1.5b",
-        "qwen3.5:4b"
-    ];
+    public ObservableCollection<string> SuggestedOllamaModels { get; } = [];
 
     public IReadOnlyList<string> SuggestedGroqModels { get; } =
     [
@@ -213,6 +237,128 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         HasSavedG4fKey = await _aiSettingsService.HasG4fApiKeyAsync(cancellationToken);
         HasSavedOpenRouterKey = await _aiSettingsService.HasOpenRouterApiKeyAsync(cancellationToken);
         HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
+        await RefreshOllamaCatalogCoreAsync(cancellationToken);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanExecute))]
+    private async Task RefreshOllamaModelsAsync(CancellationToken cancellationToken)
+    {
+        IsBusy = true;
+        try
+        {
+            int installedCount = await RefreshOllamaCatalogCoreAsync(cancellationToken);
+            StatusMessage = installedCount > 0
+                ? $"Detected {installedCount} installed Ollama model(s)."
+                : "Ollama is not running or has no pulled models yet. Enter any tag and click Pull Model.";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanExecute))]
+    private async Task PullOllamaModelAsync(CancellationToken cancellationToken)
+    {
+        if (_ollamaModelManager is null)
+        {
+            StatusMessage = "Ollama model manager is unavailable.";
+            return;
+        }
+
+        string targetModel = string.IsNullOrWhiteSpace(OllamaModel) ? "qwen2.5-coder:1.5b" : OllamaModel.Trim();
+        IsBusy = true;
+        IsPullingOllamaModel = true;
+        OllamaPullProgress = 0;
+        StatusMessage = $"Pulling Ollama model '{targetModel}'...";
+
+        try
+        {
+            Progress<OllamaModelPullProgress> progress = new(update =>
+            {
+                _uiDispatcher.Invoke(() =>
+                {
+                    if (update.PercentComplete.HasValue)
+                    {
+                        OllamaPullProgress = update.PercentComplete.Value;
+                    }
+
+                    StatusMessage = update.PercentComplete.HasValue
+                        ? $"Pulling {targetModel}: {update.Status} ({update.PercentComplete.Value:0}%)"
+                        : $"Pulling {targetModel}: {update.Status}";
+                });
+            });
+
+            await _ollamaModelManager.PullModelAsync(OllamaBaseUrl, targetModel, progress, cancellationToken);
+            await RefreshOllamaCatalogCoreAsync(cancellationToken);
+            OllamaModel = targetModel;
+            SelectedProvider = LlmProviderKind.Ollama;
+            await SaveSettingsCoreWithoutBusyAsync(cancellationToken);
+            OllamaPullProgress = 100;
+            StatusMessage = $"Installed and selected Ollama model '{targetModel}'.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            StatusMessage = $"Failed to pull '{targetModel}': {ex.Message}";
+        }
+        finally
+        {
+            IsPullingOllamaModel = false;
+            IsBusy = false;
+        }
+    }
+
+    private async Task<int> RefreshOllamaCatalogCoreAsync(CancellationToken cancellationToken)
+    {
+        if (_ollamaModelManager is null)
+        {
+            return 0;
+        }
+
+        IReadOnlyList<string> installed = await _ollamaModelManager
+            .ListInstalledModelsAsync(OllamaBaseUrl, cancellationToken)
+            .ConfigureAwait(false);
+
+        List<string> merged = [];
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string m in installed)
+        {
+            if (seen.Add(m))
+            {
+                merged.Add(m);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(OllamaModel) && seen.Add(OllamaModel.Trim()))
+        {
+            merged.Add(OllamaModel.Trim());
+        }
+
+        foreach (string m in RecommendedOllamaCatalog)
+        {
+            if (seen.Add(m))
+            {
+                merged.Add(m);
+            }
+        }
+
+        _uiDispatcher.Invoke(() =>
+        {
+            string current = OllamaModel;
+            SuggestedOllamaModels.Clear();
+            foreach (string item in merged)
+            {
+                SuggestedOllamaModels.Add(item);
+            }
+
+            if (!string.IsNullOrWhiteSpace(current))
+            {
+                OllamaModel = current;
+            }
+        });
+
+        return installed.Count;
     }
 
     [RelayCommand(CanExecute = nameof(CanExecute))]

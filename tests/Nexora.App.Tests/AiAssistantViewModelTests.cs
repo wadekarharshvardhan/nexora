@@ -168,6 +168,39 @@ public sealed class AiAssistantViewModelTests
         vm.CustomSystemPrompt.Should().Be(AiProviderSettings.DefaultSystemContext);
     }
 
+    [Fact]
+    public async Task RefreshAndPullOllamaModels_ShouldPopulateCatalogAndSaveSelectedModel()
+    {
+        IAiSettingsService aiSettings = Substitute.For<IAiSettingsService>();
+        ILanguageModel languageModel = Substitute.For<ILanguageModel>();
+        IOllamaModelManager modelManager = Substitute.For<IOllamaModelManager>();
+        modelManager.ListInstalledModelsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(["custom-llama:latest", "qwen2.5-coder:1.5b"]);
+
+        AiAssistantViewModel vm = new(
+            aiSettings,
+            languageModel,
+            new ImmediateDispatcher(),
+            NullLogger<AiAssistantViewModel>.Instance,
+            modelManager)
+        {
+            OllamaModel = "gemma3:4b"
+        };
+
+        await vm.RefreshOllamaModelsCommand.ExecuteAsync(null);
+        vm.SuggestedOllamaModels.Should().Contain("custom-llama:latest");
+        vm.SuggestedOllamaModels.Should().Contain("gemma3:4b");
+
+        await vm.PullOllamaModelCommand.ExecuteAsync(null);
+        await modelManager.Received(1).PullModelAsync(
+            "http://localhost:11434",
+            "gemma3:4b",
+            Arg.Any<IProgress<OllamaModelPullProgress>?>(),
+            Arg.Any<CancellationToken>());
+        vm.SelectedProvider.Should().Be(LlmProviderKind.Ollama);
+        vm.OllamaPullProgress.Should().Be(100);
+    }
+
     private static async IAsyncEnumerable<string> StreamTokens(params string[] tokens)
     {
         foreach (string token in tokens)
