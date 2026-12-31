@@ -182,6 +182,31 @@ dotnet run --project src/Nexora.App/Nexora.App.csproj
 
 ---
 
+## Developer
+
+<table>
+  <tr>
+    <td align="center" width="130">
+      <a href="https://github.com/wadekarharshvardhan">
+        <img src="https://github.com/wadekarharshvardhan.png?size=160" width="96" height="96" alt="wadekarharshvardhan" />
+      </a>
+    </td>
+    <td valign="middle">
+      <strong>Developed by <a href="https://github.com/wadekarharshvardhan">wadekarharshvardhan</a></strong><br/>
+      Harshvardhan Wadekar — Full Stack &amp; AI Systems Developer<br/><br/>
+      <a href="https://github.com/wadekarharshvardhan">
+        <img src="https://img.shields.io/badge/GitHub-wadekarharshvardhan-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" />
+      </a>
+      &nbsp;
+      <a href="https://www.linkedin.com/in/wadekarharshvardhan/">
+        <img src="https://img.shields.io/badge/LinkedIn-wadekarharshvardhan-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn" />
+      </a>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## License & Governance
 
 Licensed under the [MIT License](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) for contribution and security policies.
