@@ -54,7 +54,11 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
                 new OllamaMessage("user", userPrompt)
             ],
             Think: ShouldDisableThinking(settings.OllamaModel) ? false : null,
-            Options: new OllamaChatOptions(NumPredict: 512));
+            Options: new OllamaChatOptions(
+                NumPredict: 512,
+                Temperature: 0.1,
+                NumCtx: 4096,
+                RepeatPenalty: 1.1));
 
         using HttpResponseMessage response = await SendWithRetryAsync(endpoint, payload, settings.OllamaBaseUrl, cancellationToken).ConfigureAwait(false);
         await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -165,9 +169,12 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
         string baseUrl,
         CancellationToken cancellationToken)
     {
+        using CancellationTokenSource idleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        idleCts.CancelAfter(TimeSpan.FromSeconds(25));
+
         try
         {
-            return await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            return await reader.ReadLineAsync(idleCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -206,7 +213,10 @@ public sealed partial class OllamaChatLanguageModel : ILanguageModel, IDisposabl
         [property: JsonPropertyName("content")] string Content);
 
     private sealed record OllamaChatOptions(
-        [property: JsonPropertyName("num_predict")] int NumPredict);
+        [property: JsonPropertyName("num_predict")] int NumPredict,
+        [property: JsonPropertyName("temperature")] double Temperature,
+        [property: JsonPropertyName("num_ctx")] int NumCtx,
+        [property: JsonPropertyName("repeat_penalty")] double RepeatPenalty);
 
     private sealed record OllamaChatRequest(
         [property: JsonPropertyName("model")] string Model,

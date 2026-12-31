@@ -44,6 +44,42 @@ public sealed class AiAssistantViewModelTests
     }
 
     [Fact]
+    public async Task SaveSettings_WithG4fSelectedAndApiKey_ShouldPersistAndClearPlaintextInput()
+    {
+        IAiSettingsService aiSettings = Substitute.For<IAiSettingsService>();
+        ILanguageModel languageModel = Substitute.For<ILanguageModel>();
+
+        aiSettings.HasG4fApiKeyAsync(Arg.Any<CancellationToken>()).Returns(true);
+
+        AiAssistantViewModel vm = new(
+            aiSettings,
+            languageModel,
+            new ImmediateDispatcher(),
+            NullLogger<AiAssistantViewModel>.Instance)
+        {
+            IsG4fSelected = true,
+            G4fBaseUrl = "https://g4f.space/v1",
+            G4fModel = "auto",
+            G4fApiKeyInput = "g4f_test_secret_123",
+            AllowCloudInference = false
+        };
+
+        await vm.SaveSettingsCommand.ExecuteAsync(null);
+
+        vm.G4fApiKeyInput.Should().BeEmpty();
+        vm.HasSavedG4fKey.Should().BeTrue();
+        vm.AllowCloudInference.Should().BeTrue();
+        await aiSettings.Received(1).SaveG4fApiKeyAsync("g4f_test_secret_123", Arg.Any<CancellationToken>());
+        await aiSettings.Received(1).SaveSettingsAsync(
+            Arg.Is<AiProviderSettings>(s =>
+                s.ActiveProvider == LlmProviderKind.G4f &&
+                s.G4fBaseUrl == "https://g4f.space/v1" &&
+                s.G4fModel == "auto" &&
+                s.AllowCloudInference),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task GenerateAnswer_ShouldStreamTokensDirectlyWithoutProfileOrPdfContext()
     {
         IAiSettingsService aiSettings = Substitute.For<IAiSettingsService>();

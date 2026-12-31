@@ -21,10 +21,23 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     private readonly ILogger<AiAssistantViewModel> _logger;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsG4fSelected))]
     [NotifyPropertyChangedFor(nameof(IsOpenRouterSelected))]
     [NotifyPropertyChangedFor(nameof(IsOllamaSelected))]
     [NotifyPropertyChangedFor(nameof(IsGroqSelected))]
-    private LlmProviderKind _selectedProvider = LlmProviderKind.OpenRouter;
+    private LlmProviderKind _selectedProvider = LlmProviderKind.G4f;
+
+    [ObservableProperty]
+    private string _g4fBaseUrl = "https://g4f.space/v1";
+
+    [ObservableProperty]
+    private string _g4fModel = "auto";
+
+    [ObservableProperty]
+    private string _g4fApiKeyInput = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasSavedG4fKey;
 
     [ObservableProperty]
     private string _openRouterModel = "liquid/lfm-3-1.7b:free";
@@ -39,10 +52,10 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     private string _ollamaBaseUrl = "http://localhost:11434";
 
     [ObservableProperty]
-    private string _ollamaModel = "qwen3.5:4b";
+    private string _ollamaModel = "qwen2.5-coder:1.5b";
 
     [ObservableProperty]
-    private string _groqModel = "llama-3.3-70b-versatile";
+    private string _groqModel = "qwen/qwen3.8-27b";
 
     [ObservableProperty]
     private string _groqApiKeyInput = string.Empty;
@@ -70,6 +83,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearG4fKeyCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearGroqKeyCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearOpenRouterKeyCommand))]
     [NotifyCanExecuteChangedFor(nameof(GenerateAnswerCommand))]
@@ -89,9 +103,24 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     public IReadOnlyList<LlmProviderKind> AvailableProviders { get; } =
     [
+        LlmProviderKind.G4f,
         LlmProviderKind.OpenRouter,
-        LlmProviderKind.Groq,
         LlmProviderKind.Ollama
+    ];
+
+    public IReadOnlyList<string> SuggestedG4fEndpoints { get; } =
+    [
+        "https://g4f.space/v1",
+        "http://localhost:1337/v1"
+    ];
+
+    public IReadOnlyList<string> SuggestedG4fModels { get; } =
+    [
+        "auto",
+        "deepseek-v4.1-flash-1214",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen4-35b-a3b"
     ];
 
     public IReadOnlyList<string> SuggestedOpenRouterModels { get; } =
@@ -99,14 +128,34 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         "liquid/lfm-3-1.7b:free"
     ];
 
+    public IReadOnlyList<string> SuggestedOllamaModels { get; } =
+    [
+        "qwen2.5-coder:1.5b",
+        "qwen3.5:4b"
+    ];
+
     public IReadOnlyList<string> SuggestedGroqModels { get; } =
     [
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
         "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-        "mixtral-8x7b-32768"
+        "llama-3.1-8b-instant"
     ];
 
     public ObservableCollection<string> CitedSources { get; } = [];
+
+    public bool IsG4fSelected
+    {
+        get => SelectedProvider == LlmProviderKind.G4f;
+        set
+        {
+            if (value)
+            {
+                SelectedProvider = LlmProviderKind.G4f;
+            }
+        }
+    }
 
     public bool IsOpenRouterSelected
     {
@@ -151,6 +200,8 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     {
         AiProviderSettings settings = await _aiSettingsService.GetSettingsAsync(cancellationToken);
         SelectedProvider = settings.ActiveProvider;
+        G4fBaseUrl = settings.G4fBaseUrl;
+        G4fModel = settings.G4fModel;
         OpenRouterModel = settings.OpenRouterModel;
         OllamaBaseUrl = settings.OllamaBaseUrl;
         OllamaModel = settings.OllamaModel;
@@ -159,6 +210,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         CustomSystemPrompt = string.IsNullOrWhiteSpace(settings.CustomSystemPrompt)
             ? AiProviderSettings.DefaultSystemContext
             : settings.CustomSystemPrompt;
+        HasSavedG4fKey = await _aiSettingsService.HasG4fApiKeyAsync(cancellationToken);
         HasSavedOpenRouterKey = await _aiSettingsService.HasOpenRouterApiKeyAsync(cancellationToken);
         HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
     }
@@ -173,6 +225,9 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
             StatusMessage = SelectedProvider switch
             {
+                LlmProviderKind.G4f => IsLoopbackUrl(G4fBaseUrl) || (AllowCloudInference && HasSavedG4fKey)
+                    ? $"Saved G4F settings (model: {G4fModel}). Ready to answer."
+                    : "Saved G4F settings. Paste your free g4f.dev key and enable cloud opt-in (or use http://localhost:1337/v1).",
                 LlmProviderKind.OpenRouter => AllowCloudInference && HasSavedOpenRouterKey
                     ? $"Saved OpenRouter API settings (model: {OpenRouterModel}). Ready without Ollama."
                     : "Saved OpenRouter settings. Paste your OpenRouter API key and check the cloud opt-in box before generating.",
@@ -190,6 +245,23 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     [RelayCommand]
     private void ResetDefaultContext() => CustomSystemPrompt = AiProviderSettings.DefaultSystemContext;
+
+    [RelayCommand(CanExecute = nameof(CanExecute))]
+    private async Task ClearG4fKeyAsync(CancellationToken cancellationToken)
+    {
+        IsBusy = true;
+        try
+        {
+            await _aiSettingsService.SaveG4fApiKeyAsync(null, cancellationToken);
+            G4fApiKeyInput = string.Empty;
+            HasSavedG4fKey = await _aiSettingsService.HasG4fApiKeyAsync(cancellationToken);
+            StatusMessage = "Removed stored G4F API key.";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
 
     [RelayCommand(CanExecute = nameof(CanExecute))]
     private async Task ClearOpenRouterKeyAsync(CancellationToken cancellationToken)
@@ -263,6 +335,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
             {
                 StatusMessage = SelectedProvider switch
                 {
+                    LlmProviderKind.G4f => $"Generated answer via G4F ({G4fModel}).",
                     LlmProviderKind.OpenRouter => $"Generated answer via OpenRouter ({OpenRouterModel}).",
                     LlmProviderKind.Groq => $"Generated answer via Groq ({GroqModel}).",
                     _ => $"Generated answer via local Ollama ({OllamaModel})."
@@ -282,8 +355,23 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     private async Task SaveSettingsCoreWithoutBusyAsync(CancellationToken cancellationToken)
     {
+        // Explicitly pasting a cloud API key implies user intent to allow inference for that provider.
+        if (!AllowCloudInference
+            && ((IsG4fSelected && !string.IsNullOrWhiteSpace(G4fApiKeyInput))
+                || (IsGroqSelected && !string.IsNullOrWhiteSpace(GroqApiKeyInput))
+                || (IsOpenRouterSelected && !string.IsNullOrWhiteSpace(OpenRouterApiKeyInput))))
+        {
+            AllowCloudInference = true;
+        }
+
         AiProviderSettings updated = BuildProviderSettings();
         await _aiSettingsService.SaveSettingsAsync(updated, cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(G4fApiKeyInput))
+        {
+            await _aiSettingsService.SaveG4fApiKeyAsync(G4fApiKeyInput, cancellationToken);
+            G4fApiKeyInput = string.Empty;
+        }
 
         if (!string.IsNullOrWhiteSpace(OpenRouterApiKeyInput))
         {
@@ -297,6 +385,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
             GroqApiKeyInput = string.Empty;
         }
 
+        HasSavedG4fKey = await _aiSettingsService.HasG4fApiKeyAsync(cancellationToken);
         HasSavedOpenRouterKey = await _aiSettingsService.HasOpenRouterApiKeyAsync(cancellationToken);
         HasSavedGroqKey = await _aiSettingsService.HasGroqApiKeyAsync(cancellationToken);
     }
@@ -305,13 +394,18 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         new(
             SelectedProvider,
             string.IsNullOrWhiteSpace(OllamaBaseUrl) ? "http://localhost:11434" : OllamaBaseUrl.Trim(),
-            string.IsNullOrWhiteSpace(OllamaModel) ? "qwen3.5:4b" : OllamaModel.Trim(),
+            string.IsNullOrWhiteSpace(OllamaModel) ? "qwen2.5-coder:1.5b" : OllamaModel.Trim(),
             "https://api.groq.com/openai/v1",
-            string.IsNullOrWhiteSpace(GroqModel) ? "llama-3.3-70b-versatile" : GroqModel.Trim(),
+            string.IsNullOrWhiteSpace(GroqModel) ? "qwen/qwen3.8-27b" : GroqModel.Trim(),
             AllowCloudInference,
             "https://openrouter.ai/api/v1",
             string.IsNullOrWhiteSpace(OpenRouterModel) ? "liquid/lfm-3-1.7b:free" : OpenRouterModel.Trim(),
-            string.IsNullOrWhiteSpace(CustomSystemPrompt) ? null : CustomSystemPrompt.Trim());
+            string.IsNullOrWhiteSpace(CustomSystemPrompt) ? null : CustomSystemPrompt.Trim(),
+            string.IsNullOrWhiteSpace(G4fBaseUrl) ? "https://g4f.space/v1" : G4fBaseUrl.Trim(),
+            string.IsNullOrWhiteSpace(G4fModel) ? "auto" : G4fModel.Trim());
+
+    private static bool IsLoopbackUrl(string baseUrl) =>
+        Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? uri) && uri.IsLoopback;
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Language model generation failed for provider {Provider}.")]
     private static partial void LogGenerationFailed(ILogger logger, LlmProviderKind provider, Exception exception);

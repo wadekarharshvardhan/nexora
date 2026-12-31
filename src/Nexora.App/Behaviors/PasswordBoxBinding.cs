@@ -4,26 +4,28 @@ using System.Windows.Controls;
 namespace Nexora.App.Behaviors;
 
 /// <summary>
-/// Attached dependency property enabling MVVM binding to a WPF <see cref="PasswordBox"/>
+/// Attached dependency property enabling MVVM two-way binding to a WPF <see cref="PasswordBox"/>
 /// without putting logic in XAML code-behind.
 /// </summary>
 public static class PasswordBoxBinding
 {
+    // Default null ensures binding an initial string.Empty still invokes OnBoundPasswordChanged on load.
     public static readonly DependencyProperty BoundPasswordProperty = DependencyProperty.RegisterAttached(
         "BoundPassword",
         typeof(string),
         typeof(PasswordBoxBinding),
-        new FrameworkPropertyMetadata(string.Empty, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnBoundPasswordChanged));
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnBoundPasswordChanged));
 
     private static readonly DependencyProperty IsUpdatingProperty = DependencyProperty.RegisterAttached(
         "IsUpdating",
         typeof(bool),
-        typeof(PasswordBoxBinding));
+        typeof(PasswordBoxBinding),
+        new PropertyMetadata(false));
 
     public static string GetBoundPassword(DependencyObject obj)
     {
         ArgumentNullException.ThrowIfNull(obj);
-        return (string)obj.GetValue(BoundPasswordProperty);
+        return (string?)obj.GetValue(BoundPasswordProperty) ?? string.Empty;
     }
 
     public static void SetBoundPassword(DependencyObject obj, string value)
@@ -42,7 +44,11 @@ public static class PasswordBoxBinding
         passwordBox.PasswordChanged -= OnPasswordChanged;
         if (!(bool)passwordBox.GetValue(IsUpdatingProperty))
         {
-            passwordBox.Password = e.NewValue as string ?? string.Empty;
+            string incoming = e.NewValue as string ?? string.Empty;
+            if (!string.Equals(passwordBox.Password, incoming, StringComparison.Ordinal))
+            {
+                passwordBox.Password = incoming;
+            }
         }
 
         passwordBox.PasswordChanged += OnPasswordChanged;

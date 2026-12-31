@@ -30,4 +30,9 @@ public sealed class PipelineOptions
     /// Maximum time to wait for each stage to drain gracefully during ordered shutdown.
     /// </summary>
     public TimeSpan StageShutdownTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Hard upper bound for a single AI answer generation job so stalled HTTP streams never wedge the queue.
+    /// </summary>
+    public TimeSpan AiJobTimeout { get; set; } = TimeSpan.FromSeconds(45);
 }

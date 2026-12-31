@@ -40,4 +40,8 @@ public interface IAiSettingsService
     Task SaveOpenRouterApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default);
     Task<string?> GetOpenRouterApiKeyAsync(CancellationToken cancellationToken = default);
     Task<bool> HasOpenRouterApiKeyAsync(CancellationToken cancellationToken = default);
+
+    Task SaveG4fApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default);
+    Task<string?> GetG4fApiKeyAsync(CancellationToken cancellationToken = default);
+    Task<bool> HasG4fApiKeyAsync(CancellationToken cancellationToken = default);
 }

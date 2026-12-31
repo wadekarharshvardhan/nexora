@@ -24,6 +24,7 @@ public sealed class SessionPipeline : ISessionPipeline
     private readonly Channel<PipelineUiEvent> _uiEventsChannel;
     private readonly object _aiCtsLock = new();
     private readonly List<string> _shutdownOrder = [];
+    private readonly Queue<string> _recentSessionTurns = new();
 
     private Channel<AudioFrame>? _vadInputChannel;
     private Channel<SpeechSegment>? _systemSttChannel;
@@ -44,7 +45,8 @@ public sealed class SessionPipeline : ISessionPipeline
 
     private volatile bool _isRunning;
     private volatile bool _acceptingAudio;
-    private volatile bool _isUserAiJobActive;
+    private long _latestAiRequestId;
+    private long _latestUserRequestId;
     private bool _disposed;
 
     public SessionPipeline(
@@ -107,6 +109,11 @@ public sealed class SessionPipeline : ISessionPipeline
             lock (_shutdownOrder)
             {
                 _shutdownOrder.Clear();
+            }
+
+            lock (_recentSessionTurns)
+            {
+                _recentSessionTurns.Clear();
             }
 
             _vadInputChannel = Channel.CreateBounded<AudioFrame>(new BoundedChannelOptions(_options.AudioChannelCapacity)
@@ -213,8 +220,17 @@ public sealed class SessionPipeline : ISessionPipeline
             await StartAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        _isUserAiJobActive = true;
-        EnqueueLatestAiWork(new AiWorkItem(questionText.Trim(), mode, IsUserInitiated: true));
+        long reqId = Interlocked.Increment(ref _latestAiRequestId);
+        Volatile.Write(ref _latestUserRequestId, reqId);
+        EnqueueLatestAiWork(new AiWorkItem(questionText.Trim(), mode, IsUserInitiated: true, reqId));
+    }
+
+    /// <inheritdoc />
+    public void CancelActiveAiRequest()
+    {
+        Interlocked.Increment(ref _latestAiRequestId);
+        Volatile.Write(ref _latestUserRequestId, 0);
+        CancelActiveAiJob();
     }
 
     /// <inheritdoc />
@@ -493,13 +509,14 @@ public sealed class SessionPipeline : ISessionPipeline
                 sourceContext.Clear();
 
                 // Never override an active user-initiated Ask/Regenerate/Explain request with passive background audio.
-                if (_isUserAiJobActive || _llmConcurrencyGate.CurrentCount == 0)
+                if (Volatile.Read(ref _latestUserRequestId) != 0 || _llmConcurrencyGate.CurrentCount == 0)
                 {
                     continue;
                 }
 
                 EmitUiEvent(new QuestionDetectedUiEvent(dispatchText, combinedDetection.Confidence));
-                EnqueueLatestAiWork(new AiWorkItem(dispatchText, AssistantMode.Answer, IsUserInitiated: false));
+                long reqId = Interlocked.Increment(ref _latestAiRequestId);
+                EnqueueLatestAiWork(new AiWorkItem(dispatchText, AssistantMode.Answer, IsUserInitiated: false, reqId));
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -519,17 +536,31 @@ public sealed class SessionPipeline : ISessionPipeline
         {
             await foreach (AiWorkItem item in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
+                if (item.RequestId != Volatile.Read(ref _latestAiRequestId))
+                {
+                    continue;
+                }
+
                 await _llmConcurrencyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 CancellationTokenSource jobCts = CreateActiveAiJobCts(cancellationToken);
+                using CancellationTokenSource timeoutCts = new(_options.AiJobTimeout);
+                using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(jobCts.Token, timeoutCts.Token);
 
                 try
                 {
-                    await ProcessAiWorkItemAsync(item, jobCts.Token).ConfigureAwait(false);
+                    await ProcessAiWorkItemAsync(item, linkedCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    // Previous job superseded by a newer question; reset stage indicator if idle.
-                    EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Ready"));
+                    if (timeoutCts.IsCancellationRequested && !jobCts.IsCancellationRequested)
+                    {
+                        EmitUiEvent(new PipelineErrorUiEvent("AI", "AI request timed out. Click Clear or switch models in Setup -> AI."));
+                    }
+                    else if (item.RequestId == Volatile.Read(ref _latestAiRequestId))
+                    {
+                        // Reset stage indicator only when no newer request is already queued.
+                        EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Ready"));
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -537,9 +568,9 @@ public sealed class SessionPipeline : ISessionPipeline
                 }
                 finally
                 {
-                    if (item.IsUserInitiated)
+                    if (item.IsUserInitiated && item.RequestId == Volatile.Read(ref _latestUserRequestId))
                     {
-                        _isUserAiJobActive = false;
+                        Interlocked.CompareExchange(ref _latestUserRequestId, 0, item.RequestId);
                     }
 
                     DisposeActiveAiJobCts(jobCts);
@@ -568,12 +599,14 @@ public sealed class SessionPipeline : ISessionPipeline
             classification,
             []));
 
+        string? recentContext = BuildRecentSessionContext(item.QuestionText);
         LanguageModelRequest request = new(
             item.QuestionText,
             classification,
             [],
             Profile: null,
-            item.Mode);
+            item.Mode,
+            recentContext);
 
         EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Streaming..."));
 
@@ -590,8 +623,72 @@ public sealed class SessionPipeline : ISessionPipeline
             throw new InvalidOperationException("The language model completed without returning any answer text.");
         }
 
+        RecordSessionTurn(item.QuestionText, finalText);
         EmitUiEvent(new AnswerCompletedUiEvent(item.QuestionText, item.Mode, finalText));
         EmitUiEvent(new PipelineStageStatusUiEvent("AI", "AI: Ready"));
+    }
+
+    private string? BuildRecentSessionContext(string currentQuestion)
+    {
+        if (!IsFollowUpQuestion(currentQuestion))
+        {
+            return null;
+        }
+
+        lock (_recentSessionTurns)
+        {
+            if (_recentSessionTurns.Count == 0)
+            {
+                return null;
+            }
+
+            List<string> relevant = [.. _recentSessionTurns.Where(t => !t.StartsWith($"Q: {currentQuestion.Trim()}", StringComparison.OrdinalIgnoreCase))];
+            return relevant.Count == 0 ? null : string.Join("\n\n", relevant);
+        }
+    }
+
+    internal static bool IsFollowUpQuestion(string question)
+    {
+        if (string.IsNullOrWhiteSpace(question))
+        {
+            return false;
+        }
+
+        string lower = question.Trim().ToLowerInvariant();
+        string[] tokens = lower.Split([' ', '\t', ',', '.', '?', '!'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (string token in tokens)
+        {
+            if (token is "it" or "its" or "this" or "that" or "these" or "those" or "above" or "previous"
+                or "optimize" or "complexity" or "elaborate" or "further" or "more" or "also" or "instead"
+                or "follow-up" or "followup" or "इसे" or "इसका" or "इसकी" or "यामध्ये" or "हे" or "ते")
+            {
+                return true;
+            }
+        }
+
+        return lower.StartsWith("why ", StringComparison.Ordinal)
+            || lower.StartsWith("how about ", StringComparison.Ordinal)
+            || lower.StartsWith("what about ", StringComparison.Ordinal);
+    }
+
+    private void RecordSessionTurn(string question, string answer)
+    {
+        string trimmedQ = question.Trim();
+        string trimmedA = answer.Trim();
+        if (trimmedA.Length > 160)
+        {
+            trimmedA = trimmedA[..160] + "...";
+        }
+
+        string entry = $"Q: {trimmedQ}\nA: {trimmedA}";
+        lock (_recentSessionTurns)
+        {
+            _recentSessionTurns.Enqueue(entry);
+            while (_recentSessionTurns.Count > 2)
+            {
+                _recentSessionTurns.Dequeue();
+            }
+        }
     }
 
     private void EnqueueLatestAiWork(AiWorkItem item)
@@ -723,7 +820,7 @@ public sealed class SessionPipeline : ISessionPipeline
         _disposed = true;
     }
 
-    private sealed record AiWorkItem(string QuestionText, AssistantMode Mode, bool IsUserInitiated);
+    private sealed record AiWorkItem(string QuestionText, AssistantMode Mode, bool IsUserInitiated, long RequestId);
 
     private sealed class SourceUtteranceContext
     {

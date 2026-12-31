@@ -67,19 +67,29 @@ public sealed partial class WhisperTranscriber : ITranscriber
         }
 
         int workerThreads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
+        string resolvedModelPath = _loadedModelPath ?? _options.ResolvedWhisperPath;
+        string requestedLanguage = SpeechModelOptions.NormalizeLanguageCode(_options.SpeechLanguageCode);
+        string effectiveLanguage = ResolveWhisperLanguage(resolvedModelPath, requestedLanguage);
+
+        if (!string.Equals(effectiveLanguage, requestedLanguage, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(requestedLanguage, "auto", StringComparison.OrdinalIgnoreCase)
+            && _logger.IsEnabled(LogLevel.Warning))
+        {
+            LogEnglishOnlyModelFallback(_logger, Path.GetFileName(resolvedModelPath), requestedLanguage);
+        }
+
         WhisperProcessorBuilder builder = factory
             .CreateBuilder()
             .WithThreads(workerThreads)
             .WithTemperature(0.0f);
 
-        bool isEnglishOnlyModel = (_loadedModelPath ?? string.Empty).EndsWith(".en.bin", StringComparison.OrdinalIgnoreCase);
-        if (isEnglishOnlyModel)
+        if (string.Equals(effectiveLanguage, "auto", StringComparison.OrdinalIgnoreCase))
         {
-            builder.WithLanguage("en");
+            builder.WithLanguageDetection();
         }
         else
         {
-            builder.WithLanguageDetection();
+            builder.WithLanguage(effectiveLanguage);
         }
 
         if (!segment.IsPartialSnapshot)
@@ -162,6 +172,17 @@ public sealed partial class WhisperTranscriber : ITranscriber
         }
     }
 
+    internal static string ResolveWhisperLanguage(string? modelPath, string? preferredLanguage)
+    {
+        if (!string.IsNullOrWhiteSpace(modelPath)
+            && modelPath.EndsWith(".en.bin", StringComparison.OrdinalIgnoreCase))
+        {
+            return "en";
+        }
+
+        return SpeechModelOptions.NormalizeLanguageCode(preferredLanguage);
+    }
+
     internal static string NormalizeWhisperPiece(string rawText)
     {
         string trimmed = rawText.Trim();
@@ -170,18 +191,34 @@ public sealed partial class WhisperTranscriber : ITranscriber
             return string.Empty;
         }
 
-        // Ignore Whisper non-speech placeholder tokens so partial captions stay readable.
-        if (trimmed.StartsWith('[') && trimmed.EndsWith(']')
-            && (trimmed.Contains("BLANK_AUDIO", StringComparison.OrdinalIgnoreCase)
-                || trimmed.Contains("SILENCE", StringComparison.OrdinalIgnoreCase)
-                || trimmed.Contains("PAUSE", StringComparison.OrdinalIgnoreCase)))
+        if (trimmed.Contains('♪'))
         {
             return string.Empty;
         }
 
-        if (string.Equals(trimmed, "(silence)", StringComparison.OrdinalIgnoreCase))
+        // Ignore Whisper non-speech audio annotations such as [BLANK_AUDIO], [Music], (upbeat music), (applause), etc.
+        bool isBracketTag = (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
+            || (trimmed.StartsWith('(') && trimmed.EndsWith(')'));
+        if (isBracketTag)
         {
-            return string.Empty;
+            string inner = trimmed[1..^1].Trim().ToLowerInvariant();
+            if (inner.Length == 0
+                || inner.Contains("blank_audio", StringComparison.Ordinal)
+                || inner.Contains("silence", StringComparison.Ordinal)
+                || inner.Contains("pause", StringComparison.Ordinal)
+                || inner.Contains("music", StringComparison.Ordinal)
+                || inner.Contains("applause", StringComparison.Ordinal)
+                || inner.Contains("laughter", StringComparison.Ordinal)
+                || inner.Contains("cheering", StringComparison.Ordinal)
+                || inner.Contains("inaudible", StringComparison.Ordinal)
+                || inner.Contains("noise", StringComparison.Ordinal)
+                || inner.Contains("sigh", StringComparison.Ordinal)
+                || inner.Contains("cough", StringComparison.Ordinal)
+                || inner.Contains("clicking", StringComparison.Ordinal)
+                || inner.Contains("foreign", StringComparison.Ordinal))
+            {
+                return string.Empty;
+            }
         }
 
         return trimmed;
@@ -241,6 +278,9 @@ public sealed partial class WhisperTranscriber : ITranscriber
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Loaded local Whisper model '{ModelFileName}' using backend '{Backend}'.")]
     private static partial void LogWhisperModelLoaded(ILogger logger, string modelFileName, string backend);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Whisper model '{ModelFileName}' is English-only and cannot transcribe '{RequestedLanguage}'; download a multilingual model in Setup -> Audio & Speech.")]
+    private static partial void LogEnglishOnlyModelFallback(ILogger logger, string modelFileName, string requestedLanguage);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Whisper GPU initialization failed ({Reason}); falling back to CPU.")]
     private static partial void LogGpuFallback(ILogger logger, string reason);

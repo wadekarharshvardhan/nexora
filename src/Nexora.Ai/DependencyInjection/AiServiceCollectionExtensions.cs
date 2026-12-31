@@ -20,6 +20,7 @@ public static class AiServiceCollectionExtensions
         services.AddSingleton<OllamaChatLanguageModel>();
         services.AddSingleton<GroqLanguageModel>();
         services.AddSingleton<OpenRouterLanguageModel>();
+        services.AddSingleton<G4fLanguageModel>();
         services.AddSingleton<ILanguageModel, RoutingLanguageModel>();
 
         return services;

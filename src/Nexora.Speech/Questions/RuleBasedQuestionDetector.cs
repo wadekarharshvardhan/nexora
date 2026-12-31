@@ -66,7 +66,62 @@ public sealed class RuleBasedQuestionDetector : IQuestionDetector
         "implement ",
         "solve ",
         "when have you",
-        "difference between"
+        "difference between",
+        // Hindi (Devanagari + Romanized Hinglish)
+        "क्या ",
+        "कैसे ",
+        "क्यों ",
+        "कब ",
+        "कहाँ ",
+        "कौन ",
+        "किस ",
+        "कितने ",
+        "कितना ",
+        "बताइए",
+        "बताओ",
+        "समझाइए",
+        "समझाओ",
+        "लिखिए",
+        "kya ",
+        "kaise ",
+        "kyu ",
+        "kyun ",
+        "batao ",
+        "bataiye ",
+        "samjhao ",
+        "samjhaiye ",
+        // Marathi (Devanagari + Romanized)
+        "काय ",
+        "कसे ",
+        "कसा ",
+        "कशी ",
+        "का ",
+        "केव्हा ",
+        "कुठे ",
+        "कोण",
+        "सांगा",
+        "स्पष्ट करा",
+        "लिहा",
+        "kay ",
+        "kasa ",
+        "kase ",
+        "sanga "
+    ];
+
+    private static readonly string[] HindiMarathiQuestionContains =
+    [
+        "क्या ",
+        " क्या",
+        "कैसे",
+        "क्यों",
+        "काय ",
+        " काय",
+        "कसे",
+        "फरक",
+        "बताइए",
+        "समझाइए",
+        "सांगा",
+        "स्पष्ट करा"
     ];
 
     /// <inheritdoc />
@@ -90,7 +145,12 @@ public sealed class RuleBasedQuestionDetector : IQuestionDetector
             return new QuestionDetectionResult(true, trimmed, 0.80);
         }
 
-        if (trimmed.EndsWith('?'))
+        if (wordCount >= 3 && HindiMarathiQuestionContains.Any(token => lower.Contains(token, StringComparison.Ordinal)))
+        {
+            return new QuestionDetectionResult(true, trimmed, 0.78);
+        }
+
+        if (trimmed.EndsWith('?') || trimmed.EndsWith('？'))
         {
             if (ConversationalTagEndings.Any(tag => lower.EndsWith(tag, StringComparison.Ordinal)))
             {
@@ -100,7 +160,7 @@ public sealed class RuleBasedQuestionDetector : IQuestionDetector
             return new QuestionDetectionResult(true, trimmed, 0.95);
         }
 
-        if (lower.Contains('?', StringComparison.Ordinal))
+        if (lower.Contains('?', StringComparison.Ordinal) || lower.Contains('？', StringComparison.Ordinal))
         {
             return new QuestionDetectionResult(true, trimmed, 0.85);
         }

@@ -133,6 +133,7 @@ public static class SmoothScrollBehavior
             double dtSeconds = Math.Clamp(Stopwatch.GetElapsedTime(_lastTickTimestamp, now).TotalSeconds, 0.001, 0.05);
             _lastTickTimestamp = now;
 
+            _targetOffset = Math.Clamp(_targetOffset, 0, _viewer.ScrollableHeight);
             double current = _viewer.VerticalOffset;
             double remaining = _targetOffset - current;
             if (Math.Abs(remaining) < 0.5)

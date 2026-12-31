@@ -457,6 +457,100 @@ public sealed class SessionPipelineTests
             .Which.Message.Should().Contain("timed out");
     }
 
+    [Fact]
+    public async Task SubmitQuestionAsync_SixConsecutiveRequestsAndStalledJobTimeout_ShouldRecoverCleanly()
+    {
+        ILanguageModel llm = Substitute.For<ILanguageModel>();
+        llm.StreamAnswerAsync(Arg.Any<LanguageModelRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                LanguageModelRequest req = call.ArgAt<LanguageModelRequest>(0);
+                return req.Question == "Hang?"
+                    ? HangUntilCancelledStream(call.ArgAt<CancellationToken>(1))
+                    : SingleTokenStream($"OK:{req.Question}");
+            });
+
+        PipelineOptions options = new() { AiJobTimeout = TimeSpan.FromMilliseconds(150) };
+        await using SessionPipeline pipeline = CreatePipeline(llm: llm, options: options);
+        await pipeline.StartAsync();
+
+        // Run 4 normal requests, 1 stalled request that hits watchdog timeout, then a 6th recovery request.
+        for (int i = 1; i <= 4; i++)
+        {
+            await pipeline.SubmitQuestionAsync($"Q{i}?", AssistantMode.Answer);
+        }
+
+        await pipeline.SubmitQuestionAsync("Hang?", AssistantMode.Answer);
+        await Task.Delay(250);
+        await pipeline.SubmitQuestionAsync("Q6?", AssistantMode.Answer);
+        await pipeline.StopAsync(waitForDrain: true);
+
+        List<PipelineUiEvent> events = [];
+        while (pipeline.UiEvents.TryRead(out PipelineUiEvent? ev))
+        {
+            events.Add(ev);
+        }
+
+        events.OfType<PipelineErrorUiEvent>().Should().Contain(e => e.Message.Contains("timed out"));
+        events.OfType<AnswerCompletedUiEvent>().Select(e => e.FullText).Should().Contain("OK:Q6?");
+    }
+
+    [Fact]
+    public async Task SubmitQuestionAsync_UnrelatedNewTopic_ShouldNotInjectPreviousContextTurns()
+    {
+        List<LanguageModelRequest> captured = [];
+        ILanguageModel llm = Substitute.For<ILanguageModel>();
+        llm.StreamAnswerAsync(Arg.Any<LanguageModelRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                LanguageModelRequest req = call.ArgAt<LanguageModelRequest>(0);
+                captured.Add(req);
+                return SingleTokenStream($"OK:{req.Question}");
+            });
+
+        await using SessionPipeline pipeline = CreatePipeline(llm: llm);
+        await pipeline.StartAsync();
+
+        static async Task WaitForCompletedAsync(SessionPipeline p)
+        {
+            while (await p.UiEvents.WaitToReadAsync())
+            {
+                while (p.UiEvents.TryRead(out PipelineUiEvent? ev))
+                {
+                    if (ev is AnswerCompletedUiEvent)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+
+        await pipeline.SubmitQuestionAsync("Explain str.isdigit in Python", AssistantMode.Answer);
+        await WaitForCompletedAsync(pipeline);
+        await pipeline.SubmitQuestionAsync("agentic ai?", AssistantMode.Answer);
+        await WaitForCompletedAsync(pipeline);
+        await pipeline.SubmitQuestionAsync("Can we optimize it?", AssistantMode.Answer);
+        await WaitForCompletedAsync(pipeline);
+        await pipeline.StopAsync(waitForDrain: true);
+
+        captured.Should().ContainSingle(r => r.Question == "agentic ai?")
+            .Which.RecentContext.Should().BeNull();
+        captured.Should().ContainSingle(r => r.Question == "Can we optimize it?")
+            .Which.RecentContext.Should().Contain("agentic ai?");
+    }
+
+    private static async IAsyncEnumerable<string> HangUntilCancelledStream([EnumeratorCancellation] CancellationToken ct)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+        yield break;
+    }
+
+    private static async IAsyncEnumerable<string> SingleTokenStream(string token)
+    {
+        await Task.Yield();
+        yield return token;
+    }
+
     private static async IAsyncEnumerable<string> ThrowTimeoutStream()
     {
         await Task.Yield();

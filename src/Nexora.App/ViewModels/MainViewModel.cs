@@ -23,6 +23,7 @@ namespace Nexora.App.ViewModels;
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
     internal const string ConsentSettingKey = "audio.consent.acknowledged";
+    internal const string SpeechLanguageSettingKey = "speech.language";
     private const int WaveformBarCount = 16;
     private const double WaveformBaselineHeight = 3.0;
     private static readonly TimeSpan StreamThrottleInterval = TimeSpan.FromMilliseconds(60);
@@ -163,7 +164,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _copiedBannerVisible;
 
     [ObservableProperty]
-    private string _modelStatusBadge = "OpenRouter • LFM3-1.7B";
+    private string _modelStatusBadge = "G4F • auto";
 
     [ObservableProperty]
     private string _vadStatus = "VAD: Ready";
@@ -172,7 +173,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private string _transcriptionStatus = "STT: Ready";
 
     [ObservableProperty]
-    private string _aiStatus = "AI: OpenRouter (LFM3-1.7B)";
+    private string _aiStatus = "AI: G4F Ready";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasActionableError))]
@@ -216,6 +217,47 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private string _speechModelsStatusText = "Speech models status unavailable.";
 
+    public sealed record SpeechLanguageOption(string Code, string DisplayName);
+
+    public IReadOnlyList<SpeechLanguageOption> AvailableSpeechLanguages { get; } =
+    [
+        new("auto", "Auto-detect (English / Hindi / Marathi)"),
+        new("hi", "Hindi (हिन्दी)"),
+        new("mr", "Marathi (मराठी)"),
+        new("en", "English (en)")
+    ];
+
+    private SpeechLanguageOption _selectedSpeechLanguage = null!;
+
+    public SpeechLanguageOption SelectedSpeechLanguage
+    {
+        get => _selectedSpeechLanguage;
+        set
+        {
+            if (value is null || Equals(_selectedSpeechLanguage, value))
+            {
+                return;
+            }
+
+            _selectedSpeechLanguage = value;
+            OnPropertyChanged();
+            _speechModelOptions.SpeechLanguageCode = value.Code;
+            RefreshSpeechModelStatus();
+            if ((value.Code is "hi" or "mr")
+                && _speechModelOptions.IsWhisperModelAvailable
+                && !_speechModelOptions.IsActiveModelMultilingual)
+            {
+                ActionableErrorMessage = "Hindi & Marathi transcription require the Multilingual Whisper model. Click 'Download & Verify Speech Models' in Setup -> Audio & Speech.";
+            }
+            else if (ActionableErrorMessage?.Contains("Multilingual Whisper", StringComparison.Ordinal) == true)
+            {
+                ActionableErrorMessage = null;
+            }
+
+            _ = SaveSpeechLanguageSafeAsync(value.Code);
+        }
+    }
+
     public MainViewModel(
         IAudioDeviceEnumerator deviceEnumerator,
         IAudioCapture audioCapture,
@@ -253,6 +295,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         _deviceEnumerator.DevicesChanged += OnDevicesChanged;
         _audioCapture.SourceStatusChanged += OnSourceStatusChanged;
+        Assistant.PropertyChanged += OnAssistantPropertyChanged;
+
+        _selectedSpeechLanguage = AvailableSpeechLanguages.FirstOrDefault(
+                l => string.Equals(l.Code, _speechModelOptions.SpeechLanguageCode, StringComparison.OrdinalIgnoreCase))
+            ?? AvailableSpeechLanguages[0];
 
         RefreshDevices();
         RefreshSpeechModelStatus();
@@ -337,6 +384,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         // Ensure no legacy candidate profile info stays active in settings.
         await _settingsRepository.RemoveSettingAsync("candidate.profile", cancellationToken);
+        string? savedSpeechLanguage = await _settingsRepository.GetSettingAsync(SpeechLanguageSettingKey, cancellationToken);
+        if (!string.IsNullOrWhiteSpace(savedSpeechLanguage))
+        {
+            string normalized = SpeechModelOptions.NormalizeLanguageCode(savedSpeechLanguage);
+            _speechModelOptions.SpeechLanguageCode = normalized;
+            _selectedSpeechLanguage = AvailableSpeechLanguages.FirstOrDefault(
+                    l => string.Equals(l.Code, normalized, StringComparison.OrdinalIgnoreCase))
+                ?? AvailableSpeechLanguages[0];
+            OnPropertyChanged(nameof(SelectedSpeechLanguage));
+        }
+
         await Assistant.LoadSettingsCommand.ExecuteAsync(null);
         await RefreshModelStatusAsync(cancellationToken);
         await _pipeline.StartAsync(cancellationToken);
@@ -347,6 +405,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         AiProviderSettings settings = await _aiSettingsService.GetSettingsAsync(cancellationToken);
         (ModelStatusBadge, AiStatus) = settings.ActiveProvider switch
         {
+            LlmProviderKind.G4f => ($"G4F • {settings.G4fModel}", "AI: G4F Ready"),
             LlmProviderKind.OpenRouter => (
                 string.Equals(settings.OpenRouterModel, "liquid/lfm-3-1.7b:free", StringComparison.OrdinalIgnoreCase)
                     ? "OpenRouter • LFM3-1.7B"
@@ -368,7 +427,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (vadReady && sttReady)
         {
             string modelFileName = System.IO.Path.GetFileName(_speechModelOptions.ResolvedWhisperPath);
-            SpeechModelsStatusText = $"Silero VAD and Whisper ({modelFileName}) are ready locally.";
+            SpeechModelsStatusText = _speechModelOptions.IsActiveModelMultilingual
+                ? $"Silero VAD and Multilingual Whisper ({modelFileName}) ready for {SelectedSpeechLanguage.DisplayName}."
+                : $"English-only Whisper ({modelFileName}) is active. Click 'Download & Verify Speech Models' below to enable Hindi & Marathi.";
             VadStatus = IsCapturing ? "VAD: Listening" : "VAD: Ready";
             TranscriptionStatus = "STT: Ready";
         }
@@ -422,7 +483,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool CanSaveSystemWav() => HasSystemAudio;
     private bool CanCopyAnswer() => !string.IsNullOrWhiteSpace(StreamedAnswer);
     private bool CanRegenerateOrExplain() => !IsGeneratingAnswer && !string.IsNullOrWhiteSpace(DetectedQuestion);
-    private bool CanClearAnswer() => !IsGeneratingAnswer && (!string.IsNullOrWhiteSpace(StreamedAnswer) || !string.IsNullOrWhiteSpace(DetectedQuestion));
+    private bool CanClearAnswer() => !string.IsNullOrWhiteSpace(StreamedAnswer) || !string.IsNullOrWhiteSpace(DetectedQuestion) || IsGeneratingAnswer;
     private bool CanSubmitManualQuestion() => !string.IsNullOrWhiteSpace(ManualQuestionInput) || !string.IsNullOrWhiteSpace(DetectedQuestion);
     private bool CanSubmitLiveTranscript() => !string.IsNullOrWhiteSpace(LiveTranscriptText);
     private bool CanDownloadSpeechModels() => !IsDownloadingSpeechModels;
@@ -650,6 +711,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand(CanExecute = nameof(CanClearAnswer))]
     private void ClearAnswer()
     {
+        _pipeline.CancelActiveAiRequest();
+        IsGeneratingAnswer = false;
         DetectedQuestion = string.Empty;
         LiveTranscriptText = string.Empty;
         LiveTranscriptSourceLabel = string.Empty;
@@ -795,8 +858,23 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand]
     private async Task CloseSetupDrawerAsync()
     {
+        await _settingsRepository.SetSettingAsync(SpeechLanguageSettingKey, SelectedSpeechLanguage.Code);
+        await Assistant.SaveSettingsCommand.ExecuteAsync(null);
         IsSetupDrawerOpen = false;
+        ActionableErrorMessage = null;
         await RefreshModelStatusAsync();
+    }
+
+    private async Task SaveSpeechLanguageSafeAsync(string code)
+    {
+        try
+        {
+            await _settingsRepository.SetSettingAsync(SpeechLanguageSettingKey, code, _backgroundCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Ignore during shutdown.
+        }
     }
 
     [RelayCommand]
@@ -965,118 +1043,137 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             await foreach (PipelineUiEvent uiEvent in _pipeline.UiEvents.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
-                switch (uiEvent)
+                try
                 {
-                    case VadActivityUiEvent vadEvent:
-                        _uiDispatcher.Invoke(() =>
-                        {
-                            string src = vadEvent.Source == AudioSourceKind.Microphone ? "Mic" : "System";
-                            VadStatus = vadEvent.IsSpeechActive
-                                ? $"VAD: Speech ({src})"
-                                : (IsCapturing ? "VAD: Listening" : "VAD: Ready");
-                        });
-                        break;
-
-                    case TranscriptUiEvent transcriptEvent:
-                        _uiDispatcher.Invoke(() =>
-                        {
-                            UpsertTranscriptItem(transcriptEvent.Update);
-                            UpdateLiveTranscriptStrip(transcriptEvent.Update);
-                        });
-                        if (transcriptEvent.Update.IsFinal
-                            && !string.IsNullOrWhiteSpace(transcriptEvent.Update.Text)
-                            && _activeSession is not null)
-                        {
-                            TranscriptSegment dbSegment = new(
-                                transcriptEvent.Update.SegmentId,
-                                _activeSession.Id,
-                                transcriptEvent.Update.Source,
-                                SpeakerAttribution.Uncertain,
-                                transcriptEvent.Update.Text,
-                                (long)transcriptEvent.Update.StartOffset.TotalMilliseconds,
-                                (long)transcriptEvent.Update.EndOffset.TotalMilliseconds,
-                                transcriptEvent.Update.TimestampUtc);
-
-                            await _sessionRepository.AddTranscriptSegmentAsync(dbSegment, cancellationToken).ConfigureAwait(false);
-                        }
-                        break;
-
-                    case QuestionDetectedUiEvent questionEvent:
-                        _uiDispatcher.Invoke(() => DetectedQuestion = questionEvent.QuestionText);
-                        break;
-
-                    case RetrievalCompletedUiEvent:
-                        break;
-
-                    case AnswerStreamStartedUiEvent startedEvent:
-                        streamBuffer.Clear();
-                        lastTokenFlush = DateTimeOffset.MinValue;
-                        _uiDispatcher.Invoke(() =>
-                        {
-                            ActionableErrorMessage = null;
-                            IsGeneratingAnswer = true;
-                            StreamedAnswer = string.Empty;
-                            AnswerPanelTitle = startedEvent.Mode switch
+                    switch (uiEvent)
+                    {
+                        case VadActivityUiEvent vadEvent:
+                            _uiDispatcher.Post(() =>
                             {
-                                AssistantMode.Analyze => "Question Analysis",
-                                AssistantMode.TechnicalExplanation => "Technical Explanation",
-                                _ => "Suggested Answer"
-                            };
-                        });
-                        break;
+                                string src = vadEvent.Source == AudioSourceKind.Microphone ? "Mic" : "System";
+                                VadStatus = vadEvent.IsSpeechActive
+                                    ? $"VAD: Speech ({src})"
+                                    : (IsCapturing ? "VAD: Listening" : "VAD: Ready");
+                            });
+                            break;
 
-                    case AnswerTokenUiEvent tokenEvent:
-                        streamBuffer.Append(tokenEvent.Token);
-                        DateTimeOffset now = DateTimeOffset.UtcNow;
-                        if (now - lastTokenFlush >= StreamThrottleInterval)
-                        {
-                            lastTokenFlush = now;
-                            string snapshot = streamBuffer.ToString();
-                            _uiDispatcher.Invoke(() => StreamedAnswer = snapshot);
-                        }
-                        break;
-
-                    case AnswerCompletedUiEvent completedEvent:
-                        streamBuffer.Clear();
-                        _uiDispatcher.Invoke(() =>
-                        {
-                            StreamedAnswer = completedEvent.FullText;
-                            IsGeneratingAnswer = false;
-                            StatusMessage = "Answer ready.";
-                            RegenerateAnswerCommand.NotifyCanExecuteChanged();
-                            ExplainTechnicallyCommand.NotifyCanExecuteChanged();
-                        });
-                        break;
-
-                    case PipelineStageStatusUiEvent statusEvent:
-                        _uiDispatcher.Invoke(() =>
-                        {
-                            if (statusEvent.Stage == "STT")
+                        case TranscriptUiEvent transcriptEvent:
+                            _uiDispatcher.Invoke(() =>
                             {
-                                TranscriptionStatus = statusEvent.Status;
+                                UpsertTranscriptItem(transcriptEvent.Update);
+                                UpdateLiveTranscriptStrip(transcriptEvent.Update);
+                            });
+                            if (transcriptEvent.Update.IsFinal
+                                && !string.IsNullOrWhiteSpace(transcriptEvent.Update.Text)
+                                && _activeSession is not null)
+                            {
+                                TranscriptSegment dbSegment = new(
+                                    transcriptEvent.Update.SegmentId,
+                                    _activeSession.Id,
+                                    transcriptEvent.Update.Source,
+                                    SpeakerAttribution.Uncertain,
+                                    transcriptEvent.Update.Text,
+                                    (long)transcriptEvent.Update.StartOffset.TotalMilliseconds,
+                                    (long)transcriptEvent.Update.EndOffset.TotalMilliseconds,
+                                    transcriptEvent.Update.TimestampUtc);
+
+                                await _sessionRepository.AddTranscriptSegmentAsync(dbSegment, cancellationToken).ConfigureAwait(false);
                             }
-                            else if (statusEvent.Stage == "AI")
+                            break;
+
+                        case QuestionDetectedUiEvent questionEvent:
+                            _uiDispatcher.Invoke(() => DetectedQuestion = questionEvent.QuestionText);
+                            break;
+
+                        case RetrievalCompletedUiEvent:
+                            break;
+
+                        case AnswerStreamStartedUiEvent startedEvent:
+                            streamBuffer.Clear();
+                            lastTokenFlush = DateTimeOffset.MinValue;
+                            _uiDispatcher.Invoke(() =>
                             {
-                                AiStatus = statusEvent.Status;
-                                if (string.Equals(statusEvent.Status, "AI: Ready", StringComparison.Ordinal))
+                                ActionableErrorMessage = null;
+                                IsGeneratingAnswer = true;
+                                StreamedAnswer = string.Empty;
+                                AnswerPanelTitle = startedEvent.Mode switch
                                 {
-                                    IsGeneratingAnswer = false;
-                                }
-                            }
-                        });
-                        break;
+                                    AssistantMode.Analyze => "Question Analysis",
+                                    AssistantMode.TechnicalExplanation => "Technical Explanation",
+                                    _ => "Suggested Answer"
+                                };
+                            });
+                            break;
 
-                    case PipelineErrorUiEvent errorEvent:
-                        _uiDispatcher.Invoke(() =>
-                        {
-                            ActionableErrorMessage = errorEvent.Message;
-                            IsGeneratingAnswer = false;
-                            if (errorEvent.Stage == "AI")
+                        case AnswerTokenUiEvent tokenEvent:
+                            streamBuffer.Append(tokenEvent.Token);
+                            DateTimeOffset now = DateTimeOffset.UtcNow;
+                            if (now - lastTokenFlush >= StreamThrottleInterval)
                             {
-                                AiStatus = "AI: Action needed";
+                                lastTokenFlush = now;
+                                string snapshot = streamBuffer.ToString();
+                                _uiDispatcher.Post(() =>
+                                {
+                                    if (IsGeneratingAnswer)
+                                    {
+                                        StreamedAnswer = snapshot;
+                                    }
+                                });
                             }
-                        });
-                        break;
+                            break;
+
+                        case AnswerCompletedUiEvent completedEvent:
+                            streamBuffer.Clear();
+                            _uiDispatcher.Invoke(() =>
+                            {
+                                StreamedAnswer = completedEvent.FullText;
+                                IsGeneratingAnswer = false;
+                                StatusMessage = "Answer ready.";
+                                RegenerateAnswerCommand.NotifyCanExecuteChanged();
+                                ExplainTechnicallyCommand.NotifyCanExecuteChanged();
+                            });
+                            break;
+
+                        case PipelineStageStatusUiEvent statusEvent:
+                            _uiDispatcher.Invoke(() =>
+                            {
+                                if (statusEvent.Stage == "STT")
+                                {
+                                    TranscriptionStatus = statusEvent.Status;
+                                }
+                                else if (statusEvent.Stage == "AI")
+                                {
+                                    AiStatus = statusEvent.Status;
+                                    if (string.Equals(statusEvent.Status, "AI: Ready", StringComparison.Ordinal))
+                                    {
+                                        IsGeneratingAnswer = false;
+                                    }
+                                }
+                            });
+                            break;
+
+                        case PipelineErrorUiEvent errorEvent:
+                            _uiDispatcher.Invoke(() =>
+                            {
+                                ActionableErrorMessage = errorEvent.Message;
+                                IsGeneratingAnswer = false;
+                                if (errorEvent.Stage == "AI")
+                                {
+                                    AiStatus = "AI: Action needed";
+                                }
+                            });
+                            break;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Never allow a single persistence or UI hiccup to terminate the event loop permanently.
+                    LogUiEventHandlingFailed(_logger, ex);
+                    _uiDispatcher.Post(() => IsGeneratingAnswer = false);
                 }
             }
         }
@@ -1171,6 +1268,36 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void OnDevicesChanged(object? sender, EventArgs e) => RefreshDevices();
 
+    private void OnAssistantPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AiAssistantViewModel.SelectedProvider)
+            or nameof(AiAssistantViewModel.HasSavedG4fKey)
+            or nameof(AiAssistantViewModel.HasSavedGroqKey)
+            or nameof(AiAssistantViewModel.HasSavedOpenRouterKey)
+            or nameof(AiAssistantViewModel.G4fBaseUrl)
+            or nameof(AiAssistantViewModel.G4fModel)
+            or nameof(AiAssistantViewModel.GroqModel)
+            or nameof(AiAssistantViewModel.OpenRouterModel)
+            or nameof(AiAssistantViewModel.OllamaModel)
+            or nameof(AiAssistantViewModel.AllowCloudInference))
+        {
+            ActionableErrorMessage = null;
+            _ = RefreshModelStatusSafeAsync();
+        }
+    }
+
+    private async Task RefreshModelStatusSafeAsync()
+    {
+        try
+        {
+            await RefreshModelStatusAsync(_backgroundCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Ignore during shutdown.
+        }
+    }
+
     private void OnSourceStatusChanged(object? sender, AudioSourceStatusChangedEventArgs e)
     {
         _uiDispatcher.Invoke(() =>
@@ -1202,10 +1329,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to start audio capture.")]
     private static partial void LogStartCaptureFailed(ILogger logger, Exception exception);
 
+    [LoggerMessage(Level = LogLevel.Error, Message = "Failed to handle pipeline UI event; continuing event loop.")]
+    private static partial void LogUiEventHandlingFailed(ILogger logger, Exception exception);
+
     public async ValueTask DisposeAsync()
     {
         _deviceEnumerator.DevicesChanged -= OnDevicesChanged;
         _audioCapture.SourceStatusChanged -= OnSourceStatusChanged;
+        Assistant.PropertyChanged -= OnAssistantPropertyChanged;
 
         await _pipeline.DisposeAsync().ConfigureAwait(false);
         await _backgroundCts.CancelAsync().ConfigureAwait(false);
@@ -1219,11 +1350,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         IReadOnlyList<AnswerBlock> parsed = FormattedAnswerParser.Parse(value);
 
-        // Update matching prefix blocks in place to eliminate scroll jitter during live streaming.
+        // Update only changed blocks using structural equality to avoid destroying existing RichTextBox controls.
         int sharedCount = Math.Min(AnswerBlocks.Count, parsed.Count);
         for (int i = 0; i < sharedCount; i++)
         {
-            if (AnswerBlocks[i] != parsed[i])
+            if (!AreBlocksEqual(AnswerBlocks[i], parsed[i]))
             {
                 AnswerBlocks[i] = parsed[i];
             }
@@ -1238,6 +1369,50 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             AnswerBlocks.Add(parsed[i]);
         }
+    }
+
+    private static bool AreBlocksEqual(AnswerBlock left, AnswerBlock right)
+    {
+        if (left.Kind != right.Kind
+            || !string.Equals(left.Language, right.Language, StringComparison.Ordinal)
+            || !string.Equals(left.Content, right.Content, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (left.Inlines is null != right.Inlines is null)
+        {
+            return false;
+        }
+
+        if (left.Inlines is not null && right.Inlines is not null && !left.Inlines.SequenceEqual(right.Inlines))
+        {
+            return false;
+        }
+
+        if (left.Rows is null != right.Rows is null)
+        {
+            return false;
+        }
+
+        if (left.Rows is not null && right.Rows is not null)
+        {
+            if (left.Rows.Count != right.Rows.Count)
+            {
+                return false;
+            }
+
+            for (int r = 0; r < left.Rows.Count; r++)
+            {
+                if (left.Rows[r].IsHeader != right.Rows[r].IsHeader
+                    || !left.Rows[r].Cells.SequenceEqual(right.Rows[r].Cells))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private void AccumulateElapsedTime()

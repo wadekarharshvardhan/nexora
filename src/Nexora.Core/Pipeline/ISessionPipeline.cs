@@ -20,5 +20,7 @@ public interface ISessionPipeline : IAsyncDisposable
         AssistantMode mode = AssistantMode.Answer,
         CancellationToken cancellationToken = default);
 
+    void CancelActiveAiRequest();
+
     void EnqueueAudioFrame(AudioFrame frame);
 }

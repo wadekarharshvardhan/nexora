@@ -14,6 +14,7 @@ public sealed class AiSettingsService : IAiSettingsService
     internal const string ProviderSettingsKey = "ai.provider.settings";
     internal const string GroqApiKeySettingKey = "ai.groq.api_key.dpapi";
     internal const string OpenRouterApiKeySettingKey = "ai.openrouter.api_key.dpapi";
+    internal const string G4fApiKeySettingKey = "ai.g4f.api_key.dpapi";
 
     private readonly ISettingsRepository _settingsRepository;
     private readonly ISecretProtector _secretProtector;
@@ -46,12 +47,24 @@ public sealed class AiSettingsService : IAiSettingsService
 
         return effective with
         {
+            OllamaBaseUrl = string.IsNullOrWhiteSpace(effective.OllamaBaseUrl)
+                ? "http://localhost:11434"
+                : effective.OllamaBaseUrl,
+            OllamaModel = string.IsNullOrWhiteSpace(effective.OllamaModel)
+                ? "qwen2.5-coder:1.5b"
+                : effective.OllamaModel,
             OpenRouterBaseUrl = string.IsNullOrWhiteSpace(effective.OpenRouterBaseUrl)
                 ? "https://openrouter.ai/api/v1"
                 : effective.OpenRouterBaseUrl,
             OpenRouterModel = string.IsNullOrWhiteSpace(effective.OpenRouterModel)
                 ? "liquid/lfm-3-1.7b:free"
                 : effective.OpenRouterModel,
+            G4fBaseUrl = string.IsNullOrWhiteSpace(effective.G4fBaseUrl)
+                ? "https://g4f.space/v1"
+                : effective.G4fBaseUrl,
+            G4fModel = string.IsNullOrWhiteSpace(effective.G4fModel)
+                ? "auto"
+                : effective.G4fModel,
             CustomSystemPrompt = customPrompt
         };
     }
@@ -88,6 +101,18 @@ public sealed class AiSettingsService : IAiSettingsService
     /// <inheritdoc />
     public async Task<bool> HasOpenRouterApiKeyAsync(CancellationToken cancellationToken = default) =>
         !string.IsNullOrWhiteSpace(await GetOpenRouterApiKeyAsync(cancellationToken).ConfigureAwait(false));
+
+    /// <inheritdoc />
+    public Task SaveG4fApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default) =>
+        SaveSecretAsync(G4fApiKeySettingKey, apiKey, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<string?> GetG4fApiKeyAsync(CancellationToken cancellationToken = default) =>
+        GetSecretAsync(G4fApiKeySettingKey, "G4F_API_KEY", "G4fApiKey", cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<bool> HasG4fApiKeyAsync(CancellationToken cancellationToken = default) =>
+        !string.IsNullOrWhiteSpace(await GetG4fApiKeyAsync(cancellationToken).ConfigureAwait(false));
 
     private async Task SaveSecretAsync(string settingKey, string? apiKey, CancellationToken cancellationToken)
     {

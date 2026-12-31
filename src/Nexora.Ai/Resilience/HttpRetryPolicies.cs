@@ -20,7 +20,12 @@ internal static class HttpRetryPolicies
                 UseJitter = true,
                 ShouldHandle = new PredicateBuilder<HttpResponseMessage>()
                     .Handle<HttpRequestException>()
-                    .HandleResult(IsTransientStatus)
+                    .HandleResult(IsTransientStatus),
+                OnRetry = args =>
+                {
+                    args.Outcome.Result?.Dispose();
+                    return default;
+                }
             })
             .Build();
     }

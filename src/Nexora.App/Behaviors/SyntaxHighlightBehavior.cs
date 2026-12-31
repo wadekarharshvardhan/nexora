@@ -78,6 +78,8 @@ public static class SyntaxHighlightBehavior
         }
 
         richTextBox.SetValue(LastRenderedSignatureProperty, signature);
+        richTextBox.IsUndoEnabled = false;
+        richTextBox.UndoLimit = 0;
 
         Paragraph paragraph;
         if (richTextBox.Document is { Blocks.FirstBlock: Paragraph existingParagraph })

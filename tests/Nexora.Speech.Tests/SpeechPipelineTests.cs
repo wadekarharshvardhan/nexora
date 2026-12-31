@@ -189,6 +189,9 @@ public sealed class SpeechPipelineTests
     [InlineData("Walk me through how you implemented audio capture", true)]
     [InlineData("Write binary search in JavaScript", true)]
     [InlineData("How does async await work in C#", true)]
+    [InlineData("Python में list और tuple में क्या अंतर है?", true)]
+    [InlineData("Python मध्ये list आणि tuple मध्ये काय फरक आहे", true)]
+    [InlineData("kya aap binary search samjhao ge", true)]
     [InlineData("ho", false)]
     [InlineData("hi?", false)]
     [InlineData("Yes I agree with that point.", false)]
@@ -275,6 +278,34 @@ public sealed class SpeechPipelineTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("ggml-large-v3-turbo-q5_0.bin", "hi", "hi")]
+    [InlineData("ggml-large-v3-turbo-q5_0.bin", "mr", "mr")]
+    [InlineData("ggml-large-v3-turbo-q5_0.bin", "Hindi", "hi")]
+    [InlineData("ggml-large-v3-turbo-q5_0.bin", "Marathi", "mr")]
+    [InlineData("ggml-large-v3-turbo-q5_0.bin", "auto", "auto")]
+    [InlineData("ggml-tiny.en.bin", "hi", "en")]
+    [InlineData("ggml-tiny.en.bin", "mr", "en")]
+    public void WhisperTranscriber_ResolveWhisperLanguage_ShouldSupportHindiAndMarathiOnMultilingualModels(
+        string modelFile,
+        string requestedLanguage,
+        string expectedLanguage)
+    {
+        WhisperTranscriber.ResolveWhisperLanguage(modelFile, requestedLanguage).Should().Be(expectedLanguage);
+    }
+
+    [Theory]
+    [InlineData("(upbeat music)", "")]
+    [InlineData("[Music]", "")]
+    [InlineData("[BLANK_AUDIO]", "")]
+    [InlineData("♪ la la ♪", "")]
+    [InlineData("(applause)", "")]
+    [InlineData("Explain agentic AI", "Explain agentic AI")]
+    public void WhisperTranscriber_NormalizeWhisperPiece_ShouldFilterNonSpeechHallucinations(string input, string expected)
+    {
+        WhisperTranscriber.NormalizeWhisperPiece(input).Should().Be(expected);
     }
 
     private sealed class FakeVadEngine : ISileroVadEngine

@@ -18,22 +18,29 @@ public enum LlmProviderKind
     /// <summary>
     /// Direct OpenRouter API (e.g. liquid/lfm-3-1.7b:free; requires user API key and explicit cloud opt-in).
     /// </summary>
-    OpenRouter = 2
+    OpenRouter = 2,
+
+    /// <summary>
+    /// GPT4Free (g4f.dev) OpenAI-compatible API (hosted g4f.space/v1 or local localhost:1337/v1).
+    /// </summary>
+    G4f = 3
 }
 
 /// <summary>
 /// Persisted configuration for local and optional direct cloud language model providers.
 /// </summary>
 public sealed record AiProviderSettings(
-    LlmProviderKind ActiveProvider = LlmProviderKind.OpenRouter,
+    LlmProviderKind ActiveProvider = LlmProviderKind.G4f,
     string OllamaBaseUrl = "http://localhost:11434",
-    string OllamaModel = "qwen3.5:4b",
+    string OllamaModel = "qwen2.5-coder:1.5b",
     string GroqBaseUrl = "https://api.groq.com/openai/v1",
-    string GroqModel = "llama-3.3-70b-versatile",
+    string GroqModel = "qwen/qwen3.8-27b",
     bool AllowCloudInference = false,
     string OpenRouterBaseUrl = "https://openrouter.ai/api/v1",
     string OpenRouterModel = "liquid/lfm-3-1.7b:free",
-    string? CustomSystemPrompt = null)
+    string? CustomSystemPrompt = null,
+    string G4fBaseUrl = "https://g4f.space/v1",
+    string G4fModel = "auto")
 {
     public const string DefaultSystemContext =
         "Always give concise, clear explanations and write code in Python by default (use another programming language only when necessary or explicitly requested). Prefer O(n) linear or better time complexity whenever achievable, and keep code short, logically sound, and authentic.";
@@ -68,7 +75,8 @@ public sealed record LanguageModelRequest(
     QuestionClassification Classification,
     IReadOnlyList<RetrievedContextChunk> GroundedChunks,
     CandidateProfile? Profile = null,
-    AssistantMode Mode = AssistantMode.Answer);
+    AssistantMode Mode = AssistantMode.Answer,
+    string? RecentContext = null);
 
 /// <summary>
 /// Completed language model answer with grounding metadata.

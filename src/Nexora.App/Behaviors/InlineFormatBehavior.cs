@@ -72,6 +72,8 @@ public static class InlineFormatBehavior
         }
 
         richTextBox.SetValue(LastSignatureProperty, signature);
+        richTextBox.IsUndoEnabled = false;
+        richTextBox.UndoLimit = 0;
 
         Paragraph paragraph;
         if (richTextBox.Document is { Blocks.FirstBlock: Paragraph existingParagraph })

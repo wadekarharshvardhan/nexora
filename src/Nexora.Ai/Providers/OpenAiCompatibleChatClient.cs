@@ -24,7 +24,7 @@ internal static partial class OpenAiCompatibleChatClient
         string providerName,
         string baseUrl,
         string modelName,
-        string apiKey,
+        string? apiKey,
         LanguageModelRequest request,
         IReadOnlyDictionary<string, string>? extraHeaders,
         string? customSystemPrompt = null,
@@ -35,7 +35,7 @@ internal static partial class OpenAiCompatibleChatClient
 
         ChatRequest payload = new(
             modelName,
-            Temperature: 0.2,
+            Temperature: 0.1,
             Stream: true,
             Messages:
             [
@@ -110,7 +110,7 @@ internal static partial class OpenAiCompatibleChatClient
         ILogger logger,
         string providerName,
         Uri endpoint,
-        string apiKey,
+        string? apiKey,
         ChatRequest payload,
         IReadOnlyDictionary<string, string>? extraHeaders,
         CancellationToken cancellationToken)
@@ -124,7 +124,10 @@ internal static partial class OpenAiCompatibleChatClient
                     {
                         Content = JsonContent.Create(payload)
                     };
-                    httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                    if (!string.IsNullOrWhiteSpace(apiKey))
+                    {
+                        httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                    }
 
                     if (extraHeaders is not null)
                     {
@@ -141,14 +144,23 @@ internal static partial class OpenAiCompatibleChatClient
             if (!response.IsSuccessStatusCode)
             {
                 int statusCode = (int)response.StatusCode;
+                string? errorBody = await ReadErrorBodySafeAsync(response, cancellationToken).ConfigureAwait(false);
                 response.Dispose();
                 LogHttpError(logger, providerName, statusCode);
 
+                string? apiMessage = TryExtractErrorMessage(errorBody);
                 string detail = statusCode switch
                 {
-                    401 => $"{providerName} rejected the API key (HTTP 401). Check your {providerName} API key in Setup -> AI Provider or appsettings.Local.json.",
+                    401 => string.IsNullOrWhiteSpace(apiMessage)
+                        ? $"{providerName} rejected the API key (HTTP 401). Check your {providerName} API key in Setup -> AI or appsettings.Local.json."
+                        : $"{providerName} authentication required (HTTP 401): {apiMessage}",
+                    404 => string.IsNullOrWhiteSpace(apiMessage)
+                        ? $"{providerName} API returned HTTP 404 for model '{payload.Model}'. Pick an available model in Setup -> AI."
+                        : $"{providerName} API returned HTTP 404: {apiMessage} Pick an available model in Setup -> AI.",
                     429 => $"{providerName} free-tier rate limit reached (HTTP 429). Wait a few seconds and click Regenerate.",
-                    _ => $"{providerName} API returned HTTP {statusCode}."
+                    _ => string.IsNullOrWhiteSpace(apiMessage)
+                        ? $"{providerName} API returned HTTP {statusCode}."
+                        : $"{providerName} API returned HTTP {statusCode}: {apiMessage}"
                 };
                 throw new InvalidOperationException(detail);
             }
@@ -200,9 +212,12 @@ internal static partial class OpenAiCompatibleChatClient
         string providerName,
         CancellationToken cancellationToken)
     {
+        using CancellationTokenSource idleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        idleCts.CancelAfter(TimeSpan.FromSeconds(25));
+
         try
         {
-            return await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            return await reader.ReadLineAsync(idleCts.Token).ConfigureAwait(false);
         }
         catch (IOException ex)
         {
@@ -219,6 +234,49 @@ internal static partial class OpenAiCompatibleChatClient
             LogNetworkError(logger, providerName, "Stream read timed out.");
             throw new TimeoutException($"{providerName} API timed out while streaming response.", ex);
         }
+    }
+
+    private static async Task<string?> ReadErrorBodySafeAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static string? TryExtractErrorMessage(string? errorBody)
+    {
+        if (string.IsNullOrWhiteSpace(errorBody))
+        {
+            return null;
+        }
+
+        try
+        {
+            ChatStreamChunk? envelope = JsonSerializer.Deserialize<ChatStreamChunk>(errorBody);
+            if (!string.IsNullOrWhiteSpace(envelope?.Error?.Message))
+            {
+                return envelope.Error.Message.Trim();
+            }
+        }
+        catch (JsonException)
+        {
+            // Non-JSON error bodies still give useful status context below if short.
+        }
+
+        string trimmed = errorBody.Trim();
+        if (trimmed.StartsWith('<'))
+        {
+            return null;
+        }
+
+        return trimmed.Length <= 200 ? trimmed : trimmed[..200];
     }
 
     private static string EnsureTrailingSlash(string url) =>

@@ -49,6 +49,39 @@ public sealed class SpeechModelOptions
     public string? SileroVadModelPath { get; set; }
     public string? WhisperModelPath { get; set; }
 
+    /// <summary>
+    /// Preferred transcription language for Whisper ("auto", "en", "hi", or "mr").
+    /// Defaults to "auto" (multilingual auto-detection across English, Hindi, Marathi, etc.).
+    /// </summary>
+    public string SpeechLanguageCode
+    {
+        get => _speechLanguageCode;
+        set => _speechLanguageCode = NormalizeLanguageCode(value);
+    }
+
+    private string _speechLanguageCode = "auto";
+
+    public static string NormalizeLanguageCode(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return "auto";
+        }
+
+        string trimmed = code.Trim().ToLowerInvariant();
+        return trimmed switch
+        {
+            "auto" => "auto",
+            "en" or "english" => "en",
+            "hi" or "hindi" => "hi",
+            "mr" or "marathi" => "mr",
+            _ => trimmed
+        };
+    }
+
+    public bool IsActiveModelMultilingual =>
+        !Path.GetFileName(ResolvedWhisperPath).EndsWith(".en.bin", StringComparison.OrdinalIgnoreCase);
+
     public string ResolvedSileroVadPath =>
         string.IsNullOrWhiteSpace(SileroVadModelPath)
             ? Path.Combine(ModelsDirectory, "silero_vad.onnx")
@@ -70,7 +103,7 @@ public sealed class SpeechModelOptions
             }
         }
 
-        return Path.Combine(ModelsDirectory, "ggml-tiny.en.bin");
+        return Path.Combine(ModelsDirectory, "ggml-large-v3-turbo-q5_0.bin");
     }
 
     public bool IsSileroModelAvailable =>

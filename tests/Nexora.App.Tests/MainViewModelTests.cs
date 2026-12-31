@@ -90,10 +90,10 @@ public sealed class MainViewModelTests
             llm.StreamAnswerAsync(Arg.Is<LanguageModelRequest>(r => r.Mode == AssistantMode.TechnicalExplanation), Arg.Any<CancellationToken>())
                 .Returns(StreamTokens("Technical deep dive: HTTP servers carry no session state."));
 
-            // 1. Initialize clears any legacy saved profile setting and displays OpenRouter LFM3-1.7B badge
+            // 1. Initialize clears any legacy saved profile setting and displays active G4F badge
             await vm.InitializeAsync();
             await settings.Received(1).RemoveSettingAsync("candidate.profile", Arg.Any<CancellationToken>());
-            vm.ModelStatusBadge.Should().Be("OpenRouter • LFM3-1.7B");
+            vm.ModelStatusBadge.Should().Be("G4F • auto");
 
             // 2. Start session
             await vm.StartCaptureCommand.ExecuteAsync(null);
@@ -356,6 +356,132 @@ public sealed class MainViewModelTests
                 Directory.Delete(tempLocalAppData, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void PasswordBoxBinding_WhenInitiallyBoundToEmptyString_ShouldCapturePastedPassword()
+    {
+        Exception? threadError = null;
+        string? capturedValue = null;
+
+        Thread sta = new(() =>
+        {
+            try
+            {
+                System.Windows.Controls.PasswordBox box = new();
+                System.Windows.Data.Binding binding = new(nameof(ManualQuestionInputProxy.Secret))
+                {
+                    Source = new ManualQuestionInputProxy(),
+                    Mode = System.Windows.Data.BindingMode.TwoWay
+                };
+
+                System.Windows.Data.BindingOperations.SetBinding(
+                    box,
+                    Behaviors.PasswordBoxBinding.BoundPasswordProperty,
+                    binding);
+
+                box.Password = "gsk_test_realtime_key";
+                capturedValue = ((ManualQuestionInputProxy)binding.Source).Secret;
+            }
+            catch (Exception ex)
+            {
+                threadError = ex;
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        sta.Join();
+
+        threadError.Should().BeNull();
+        capturedValue.Should().Be("gsk_test_realtime_key");
+    }
+
+    [Fact]
+    public async Task CloseSetupDrawer_WhenGroqKeyEntered_ShouldAutoSaveAndRefreshBadge()
+    {
+        (MainViewModel vm, _, _, _, _, _, _, _) = CreateSubject();
+        await using (vm)
+        {
+            vm.ActionableErrorMessage = "No Groq API key is configured.";
+            vm.Assistant.IsGroqSelected = true;
+            vm.Assistant.GroqModel = "llama-3.3-70b-versatile";
+            vm.Assistant.GroqApiKeyInput = "gsk_auto_save_key";
+
+            await vm.CloseSetupDrawerCommand.ExecuteAsync(null);
+
+            vm.IsSetupDrawerOpen.Should().BeFalse();
+            vm.ActionableErrorMessage.Should().BeNull();
+            vm.Assistant.AllowCloudInference.Should().BeTrue();
+            vm.Assistant.GroqApiKeyInput.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task CloseSetupDrawer_WhenG4fKeyEntered_ShouldAutoSaveAndRefreshBadge()
+    {
+        (MainViewModel vm, _, _, _, _, _, _, _) = CreateSubject();
+        await using (vm)
+        {
+            vm.ActionableErrorMessage = "No G4F API key is configured.";
+            vm.Assistant.IsG4fSelected = true;
+            vm.Assistant.G4fModel = "auto";
+            vm.Assistant.G4fApiKeyInput = "g4f_auto_save_key";
+
+            await vm.CloseSetupDrawerCommand.ExecuteAsync(null);
+
+            vm.IsSetupDrawerOpen.Should().BeFalse();
+            vm.ActionableErrorMessage.Should().BeNull();
+            vm.Assistant.AllowCloudInference.Should().BeTrue();
+            vm.Assistant.G4fApiKeyInput.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task SelectedSpeechLanguage_WhenSwitchedToHindiOrMarathi_ShouldUpdateOptionsAndPersist()
+    {
+        (MainViewModel vm, _, ISettingsRepository settings, _, _, _, _, _) = CreateSubject();
+        await using (vm)
+        {
+            MainViewModel.SpeechLanguageOption hindi = vm.AvailableSpeechLanguages.Single(l => l.Code == "hi");
+            vm.SelectedSpeechLanguage = hindi;
+
+            await Task.Delay(50);
+            await settings.Received().SetSettingAsync(MainViewModel.SpeechLanguageSettingKey, "hi", Arg.Any<CancellationToken>());
+
+            MainViewModel.SpeechLanguageOption marathi = vm.AvailableSpeechLanguages.Single(l => l.Code == "mr");
+            vm.SelectedSpeechLanguage = marathi;
+            await vm.CloseSetupDrawerCommand.ExecuteAsync(null);
+
+            await settings.Received().SetSettingAsync(MainViewModel.SpeechLanguageSettingKey, "mr", Arg.Any<CancellationToken>());
+        }
+    }
+
+    [Fact]
+    public async Task SubmitManualQuestion_FiveConsecutiveRequests_ShouldNeverLockOrStopResponding()
+    {
+        (MainViewModel vm, _, _, _, _, _, ILanguageModel llm, _) = CreateSubject();
+        await using (vm)
+        {
+            llm.StreamAnswerAsync(Arg.Any<LanguageModelRequest>(), Arg.Any<CancellationToken>())
+                .Returns(call => StreamTokens($"Answer for {call.ArgAt<LanguageModelRequest>(0).Question}"));
+
+            await vm.InitializeAsync();
+
+            for (int i = 1; i <= 5; i++)
+            {
+                string q = $"Question {i}?";
+                vm.ManualQuestionInput = q;
+                await vm.SubmitManualQuestionCommand.ExecuteAsync(null);
+
+                await WaitUntilAsync(() => !vm.IsGeneratingAnswer && vm.StreamedAnswer == $"Answer for {q}");
+                vm.StreamedAnswer.Should().Be($"Answer for {q}");
+            }
+        }
+    }
+
+    private sealed class ManualQuestionInputProxy
+    {
+        public string Secret { get; set; } = string.Empty;
     }
 
     private static async IAsyncEnumerable<string> StreamTokens(params string[] tokens)
